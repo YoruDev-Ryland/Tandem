@@ -31,6 +31,33 @@ fun interface Notifications {
 }
 
 /**
+ * Hands each notice to [delegate] on one background thread, in order, so a caller never waits on the notification
+ * daemon (a D-Bus call can block for its whole timeout). A notice that fails is logged and dropped.
+ */
+class AsyncNotifications(private val delegate: Notifications, private val log: (String) -> Unit = {}) : Notifications, AutoCloseable {
+    private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "tandem-notify").apply { isDaemon = true }
+    }
+
+    override fun show(n: Notice) {
+        try {
+            executor.execute {
+                try { delegate.show(n) } catch (e: Exception) { log("notification not shown: ${e.message}") }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            // closed: the service is stopping
+        }
+    }
+
+    /** Waits until every notice handed over so far was passed on (tests); false on timeout. */
+    fun awaitIdle(timeoutMillis: Long): Boolean = runCatching {
+        executor.submit {}.get(timeoutMillis, java.util.concurrent.TimeUnit.MILLISECONDS); true
+    }.getOrDefault(false)
+
+    override fun close() = executor.shutdown()
+}
+
+/**
  * What the service tells the user, and only once per subject: each waiting delivery, each open conflict, a revoked
  * device or a missing sign-in, and a server unreachable for 30 minutes (once until it answers again). Nothing for
  * routine syncs. With [enabled] off nothing is shown, but subjects still count as told, so turning it back on doesn't

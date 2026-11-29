@@ -100,6 +100,8 @@ class DeliveryApplier(
     private val onWaiting: (List<WaitingDelivery>) -> Unit = {},
     /** Receives, after a pass, the held-back deliveries it applied (none: not called). */
     private val onReceived: (List<ReceivedDelivery>) -> Unit = {},
+    /** Hears each save delivery this applier wrote to disk, held back or not (one that was already here: not called). */
+    private val onApplied: (ReceivedDelivery) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
     private val vaultRoot get() = options.vaultRoot
@@ -336,6 +338,8 @@ class DeliveryApplier(
             guardHash = guardHash, untrackedOk = untrackedOk, checkUntracked = true, item = state,
         ))
         ack(d, DeliveryResult.Applied)
+        runCatching { onApplied(ReceivedDelivery(d.id, m.emulatorId, gameKey, local?.displayName?.takeIf { it.isNotBlank() }
+            ?: engine.gameTitle(m.emulatorId, gameKey), d.fromDeviceName)) }
         return Outcome.Applied
     }
 

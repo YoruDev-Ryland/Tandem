@@ -78,6 +78,7 @@ class SyncSessionTest {
                     path == "/v1/blobs/missing" || path == "/v1/saves/missing" -> json("""{"missing":[]}""")
                     path.startsWith("/v1/devices/me/installs/") -> json("{}")
                     path == "/v1/vault" -> json("[]")
+                    path == "/v1/saves/upload" -> json("""{"status":"Accepted","itemId":"i1","versionId":"v-up","headVersionId":"v-up"}""")
                     else -> json("")
                 }
             }
@@ -106,6 +107,10 @@ class SyncSessionTest {
         override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) {}
         override fun versionOf(pkg: String): String? = null
         override val rescans = RescanSlot(scope.backgroundScope)
+        val uploads: MutableList<dev.tandem.app.sync.UploadedItem> = Collections.synchronizedList(mutableListOf())
+        val applies: MutableList<dev.tandem.app.sync.ReceivedDelivery> = Collections.synchronizedList(mutableListOf())
+        override fun uploaded(item: dev.tandem.app.sync.UploadedItem) { uploads += item }
+        override fun applied(delivery: dev.tandem.app.sync.ReceivedDelivery) { applies += delivery }
     }
 
     private fun session(host: SessionHost, applier: DeliveryApplierOptions = DeliveryApplierOptions()) = SyncSession(
@@ -177,6 +182,23 @@ class SyncSessionTest {
         settle("the apply after exit") { acks.isNotEmpty() && s.activity()?.awaitingExit?.isEmpty() == true }
         assertTrue(acks.single(), acks.single().startsWith("d1 ") && "Applied" in acks.single())
         assertEquals("new", File(root, "saves/G2/a.sav").readText())
+    }
+
+    @Test fun the_host_hears_each_upload_and_each_immediate_apply() = runTest {
+        autoApply(true)
+        File(root, "saves/G1").mkdirs()
+        File(root, "saves/G1/a.sav").apply { writeText("mine"); setLastModified(System.currentTimeMillis() - 3_600_000) }
+        deliveries = listOf(saveDelivery("d1", "G2", "a.sav", "theirs").copy(fromDeviceName = "Thor"))
+        val host = FakeHost(fs(), this)
+        val s = session(host)
+        backgroundScope.launch { s.run() }
+        settle("the upload and the apply") { host.uploads.isNotEmpty() && host.applies.isNotEmpty() }
+        val up = host.uploads.single()
+        assertEquals("fake" to "G1", up.emulatorId to up.gameKey)
+        assertEquals("Game G1", up.displayName)
+        val ap = host.applies.single()
+        assertEquals("d1" to "Thor", ap.deliveryId to ap.fromDeviceName)
+        assertEquals("theirs", File(root, "saves/G2/a.sav").readText())
     }
 
     @Test fun stream_down_falls_back_to_polling() = runTest {

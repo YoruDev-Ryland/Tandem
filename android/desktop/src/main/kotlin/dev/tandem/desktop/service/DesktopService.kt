@@ -13,13 +13,14 @@ import dev.tandem.app.model.DeviceStatusRequest
 import dev.tandem.app.modules.ModuleRegistry
 import dev.tandem.app.modules.eden.EdenLayout
 import dev.tandem.app.modules.eden.EdenModule
-import dev.tandem.app.service.ReceivedAt
 import dev.tandem.app.service.RescanSlot
 import dev.tandem.app.service.SessionFlows
 import dev.tandem.app.service.SessionHost
 import dev.tandem.app.service.SyncActivity
 import dev.tandem.app.service.SyncSession
 import dev.tandem.app.sync.DeliveryApplierOptions
+import dev.tandem.app.sync.ReceivedDelivery
+import dev.tandem.app.sync.UploadedItem
 import dev.tandem.app.sync.StateStore
 import dev.tandem.app.sync.WaitingDelivery
 import dev.tandem.desktop.fs.RecursiveWatcher
@@ -80,7 +81,9 @@ class DesktopService(
         (readJson(settingsFile, DesktopSettings.serializer()) ?: DesktopSettings()).copy(autoApply = store.settings.autoApply)
     @Volatile private var deviceName: String? = readJson(accountFile, Account.serializer())?.deviceName
 
-    private val policy = NotificationPolicy(notifier).also { it.enabled = settings.notifications }
+    /** Notices leave on their own thread: publish() runs on sync threads and must never wait on D-Bus. */
+    private val notices = AsyncNotifications(notifier, log)
+    private val policy = NotificationPolicy(notices).also { it.enabled = settings.notifications }
     private val flows = SessionFlows()
     private val reloads = MutableStateFlow(0)
     private val needsYouAsks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -96,7 +99,6 @@ class DesktopService(
     /** Delivery id -> when it was first seen waiting. */
     private val waitingSince = ConcurrentHashMap<String, Long>()
     private val recent = ArrayDeque<RecentEvent>()
-    private val recentSeen = LinkedHashSet<String>()
 
     private val stateFlow = MutableStateFlow(snapshot())
     val state: StateFlow<ServiceState> get() = stateFlow
@@ -106,7 +108,6 @@ class DesktopService(
         rescans = RescanSlot(this)
         log("service started (Tandem $appVersion)")
         launch { flows.waiting.collect(::onWaiting) }
-        launch { flows.received.collect(::onReceived) }
         launch { flows.running.collect { publish() } }
         launch { flows.deliveryNudges.collect { askNeedsYou() } }
         launch { needsYouAsks.collect { refreshNeedsYou() } }
@@ -290,19 +291,24 @@ class DesktopService(
         publish()
     }
 
-    private fun onReceived(list: List<ReceivedAt>) {
+    /** A local event for "Recent": newest first, the last [MAX_RECENT]. */
+    private fun addRecent(text: String) {
         synchronized(recent) {
-            for (r in list) {
-                val d = r.delivery
-                if (!recentSeen.add(d.deliveryId)) continue
-                if (recentSeen.size > 200) recentSeen.remove(recentSeen.first())
-                val game = d.displayName ?: d.gameKey ?: "A save"
-                recent.addLast(RecentEvent(if (d.fromDeviceName != null) "$game arrived from ${d.fromDeviceName}" else "$game arrived", clock()))
-                while (recent.size > MAX_RECENT) recent.removeFirst()
-            }
+            recent.addFirst(RecentEvent(text, clock()))
+            while (recent.size > MAX_RECENT) recent.removeLast()
         }
         publish()
     }
+
+    private fun onUploaded(u: UploadedItem) = addRecent("${u.displayName?.takeIf { it.isNotBlank() } ?: u.gameKey} sent to the server")
+
+    private fun onApplied(d: ReceivedDelivery) {
+        val game = d.displayName?.takeIf { it.isNotBlank() } ?: d.gameKey ?: "A save"
+        addRecent(if (d.fromDeviceName != null) "$game arrived from ${d.fromDeviceName}" else "$game arrived")
+    }
+
+    /** Waits until the notices handed over so far reached the notifier (tests). */
+    internal fun awaitNotices(timeoutMillis: Long = 5_000) = notices.awaitIdle(timeoutMillis)
 
     private fun askNeedsYou() {
         needsYouAsks.tryEmit(Unit)
@@ -414,6 +420,8 @@ class DesktopService(
         override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) {}   // the desktop updater is separate
         override fun versionOf(pkg: String): String? = null   // Eden's version isn't known from its files
         override val rescans: RescanSlot get() = this@DesktopService.rescans
+        override fun uploaded(item: UploadedItem) = onUploaded(item)
+        override fun applied(delivery: ReceivedDelivery) = onApplied(delivery)
     }
 
     private suspend fun every(ms: Long, f: () -> Unit) {

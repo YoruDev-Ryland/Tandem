@@ -30,7 +30,7 @@ data class NeedsYou(val kind: String, val title: String, val webPath: String)
 @Serializable
 data class Waiting(val title: String, val fromDevice: String?, val sinceMillis: Long)
 
-/** "Mario Kart 8 arrived from Thor" (the last 10, newest last). */
+/** "Mario Kart 8 arrived from Thor", "Mario Kart 8 sent to the server": this PC's writes and uploads, the last 10, newest first. */
 @Serializable
 data class RecentEvent(val text: String, val atMillis: Long)
 

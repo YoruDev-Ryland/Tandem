@@ -44,6 +44,7 @@ class DesktopServiceTest {
     private val statuses: MutableList<String> = Collections.synchronizedList(mutableListOf())
     @Volatile private var deliveries: List<DeliveryDto> = emptyList()
     @Volatile private var revoked = false
+    private val blobs = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
     private val home by lazy { tmp.newFolder("home") }
     private val paths by lazy {
@@ -71,6 +72,10 @@ class DesktopServiceTest {
                         json("")
                     }
                     path == "/v1/blobs/missing" || path == "/v1/saves/missing" -> json("""{"missing":[]}""")
+                    path.startsWith("/v1/blobs/") && request.method == "GET" ->
+                        blobs[path.removePrefix("/v1/blobs/")]?.let { MockResponse.Builder().code(200).body(okio.Buffer().write(it)).build() }
+                            ?: MockResponse.Builder().code(404).body("""{"code":"blob_not_found","message":"no"}""").build()
+                    path == "/v1/saves/upload" -> json("""{"status":"Accepted","itemId":"i1","versionId":"v-up","headVersionId":"v-up"}""")
                     path.startsWith("/v1/devices/me/installs/") -> json("{}")
                     path == "/v1/devices/me" -> json("""{"id":"dev-pc","name":"Desk","platform":"linux","isCurrent":true}""")
                     path == "/v1/web/conflicts" -> json("[]")
@@ -154,6 +159,7 @@ class DesktopServiceTest {
         testScheduler.advanceTimeBy(30 * 60_000)
         drain()
         assertEquals("no calls once revoked: $requests", seen, requests.size)
+        s.awaitNotices()
         assertEquals(listOf(REVOKED_TITLE), notices.map { it.title })
     }
 
@@ -172,6 +178,7 @@ class DesktopServiceTest {
         val polls = count("GET /v1/deliveries")
         s.resume()
         settle("the next session's apply") { count("GET /v1/deliveries") > polls && s.state.value.waiting.isNotEmpty() }
+        s.awaitNotices()
         assertEquals(listOf("0100F2C0115B6000 waits for Eden to close"), notices.map { it.title })
         val w = s.state.value.waiting.single()
         assertEquals("Thor", w.fromDevice)
@@ -198,8 +205,48 @@ class DesktopServiceTest {
         testScheduler.advanceTimeBy(10 * 60_000)
         drain()
         assertFalse(s.state.value.signedIn)
+        s.awaitNotices()
         assertEquals(listOf(SIGNED_OUT_TITLE), notices.map { it.title })
         assertEquals(0, requests.size)
+    }
+
+    @Test fun `recent shows uploads and writes, newest first`() = runTest {
+        eden(running = false)
+        val profile = File(paths.dataHome, "eden/nand/user/save/0000000000000000/0123456789ABCDEF0123456789ABCDEF")
+        File(profile, "0100000000010000/save.dat").apply { parentFile.mkdirs(); writeText("mine"); setLastModified(System.currentTimeMillis() - 3_600_000) }
+        val b = "theirs".toByteArray()
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+        blobs[hash] = b
+        deliveries = listOf(DeliveryDto("d1", DeliveryKind.Save, "item-2", "v1", null, "eden", "0100000000020000",
+            ItemKind.Save, "", "", listOf(ManifestEntry("save.dat", hash, b.size.toLong())), fromDeviceName = "Thor"))
+        val s = service()
+        s.setCredentials(url(), "k", "Desk")
+        backgroundScope.launch { s.run() }
+        settle("both events") { s.state.value.recent.size >= 2 }
+        assertEquals(listOf("0100000000020000 arrived from Thor", "0100000000010000 sent to the server"),
+            s.state.value.recent.map { it.text })
+        assertEquals("theirs", File(profile, "0100000000020000/save.dat").readText())
+    }
+
+    @Test fun `a notifier that blocks never holds up sync`() = runTest {
+        eden(running = true)
+        deliveries = listOf(DeliveryDto("d1", DeliveryKind.Save, "item-1", "v1", null, "eden", "0100F2C0115B6000",
+            ItemKind.Save, "", "", listOf(ManifestEntry("save.dat", "a".repeat(64), 1))))
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val shown = java.util.concurrent.atomic.AtomicInteger()
+        val stuck = Notifications { gate.await(20, java.util.concurrent.TimeUnit.SECONDS); shown.incrementAndGet() }   // a daemon that hangs
+        val s = DesktopService(paths, { u, k -> ApiClient(u, k) }, LinuxFs(proc), stuck,
+            clock = { BASE + testScheduler.currentTime }, elapsed = { testScheduler.currentTime })
+        s.setCredentials(url(), "k", "Desk")
+        backgroundScope.launch { s.run() }
+        settle("a waiting delivery") { s.state.value.waiting.isNotEmpty() }
+        val polls = count("GET /v1/deliveries")
+        repeat(3) { testScheduler.advanceTimeBy(70_000); drain() }
+        assertTrue("polls go on while the notice is stuck", count("GET /v1/deliveries") > polls)
+        assertEquals(0, shown.get())
+        gate.countDown()
+        s.awaitNotices()
+        assertEquals(1, shown.get())
     }
 
     @Test fun `paths follow XDG with home defaults`() {

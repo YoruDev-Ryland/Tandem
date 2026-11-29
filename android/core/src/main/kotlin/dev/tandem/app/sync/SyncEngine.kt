@@ -18,6 +18,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** A server-reported conflict. [kind] and [gameKey] are null for a config bundle. */
+/** A save item the server took as a new version from this device. */
+data class UploadedItem(val emulatorId: String, val kind: ItemKind, val gameKey: String, val slot: String, val displayName: String?)
+
 data class SyncConflict(
     val emulatorId: String,
     val kind: ItemKind?,
@@ -63,6 +66,8 @@ class SyncEngine(
     private val onSynced: () -> Unit = {},
     /** The platform this device reports in its status. */
     private val platform: String = "android",
+    /** Hears each save upload the server accepted as a new version (not unchanged or superseded ones). */
+    private val onUploaded: (UploadedItem) -> Unit = {},
 ) {
     private class Tracked(val module: EmulatorModule, val detected: Detected, val item: LocalItem)
 
@@ -369,6 +374,8 @@ class SyncEngine(
                     store.put(key, ItemState(v, hash, hash))
                     log("$name: ${r.status} $v")
                     onSynced()
+                    if (r.status == SaveUploadStatus.Accepted)
+                        runCatching { onUploaded(UploadedItem(id, item.kind, item.gameKey, item.slot, item.displayName ?: gameTitle(id, item.gameKey))) }
                 }
                 SaveUploadStatus.Superseded -> {
                     // content equals a version the user already decided against; adopt the matched version

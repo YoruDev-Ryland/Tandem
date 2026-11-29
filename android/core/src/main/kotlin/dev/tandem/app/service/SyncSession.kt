@@ -122,6 +122,7 @@ class SyncSession(
                 onConflict = onConflict,
                 onSynced = { host.synced() },
                 platform = platform,
+                onUploaded = host::uploaded,
             )
             val applier = DeliveryApplier(
                 host.fs, api, store, registry, engine, alert, s, cacheDir,
@@ -130,6 +131,7 @@ class SyncSession(
                 onWaiting = { sessionFlows.publishWaiting(flows, it) },
                 onReceived = { sessionFlows.publishReceived(flows, it, java.time.Instant.now()) },
                 log = host::log,
+                onApplied = host::applied,
             )
             val sess = Live(engine, applier, WorkQueue(), planner, flows)
             host.log("sync session starting ($url, auto-apply ${if (stored.autoApply) "on" else "off"})")

@@ -2,6 +2,8 @@ package dev.tandem.app.service
 
 import dev.tandem.app.fs.Fs
 import dev.tandem.app.model.DeviceStatusRequest
+import dev.tandem.app.sync.ReceivedDelivery
+import dev.tandem.app.sync.UploadedItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,6 +59,12 @@ interface SessionHost {
 
     /** The slot for the one pending rescan (see [RescanSlot]). */
     val rescans: RescanSlot
+
+    /** The server took a new version of a save from this device. Runs in the session's work: keep it cheap. */
+    fun uploaded(item: UploadedItem) {}
+
+    /** A delivered save was written here (held back or not). Runs in the session's work: keep it cheap. */
+    fun applied(delivery: ReceivedDelivery) {}
 }
 
 /**
