@@ -61,6 +61,8 @@ class SyncEngine(
     private val retryDelay: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
     /** Hears each upload the server took (accepted, unchanged or superseded): this device and the server agree on it. */
     private val onSynced: () -> Unit = {},
+    /** The platform this device reports in its status. */
+    private val platform: String = "android",
 ) {
     private class Tracked(val module: EmulatorModule, val detected: Detected, val item: LocalItem)
 
@@ -626,7 +628,7 @@ class SyncEngine(
         sdCard()?.let { roots["{SD}"] = it }
         for ((m, d) in found) roots["{EMU:${m.emulatorId}}"] = d.dataRoot
         val runningNow = runningOf(found)
-        val req = DeviceStatusRequest("android", appVersion, shizukuOk(), emulators, roots, runningNow)
+        val req = DeviceStatusRequest(platform, appVersion, shizukuOk(), emulators, roots, runningNow)
         val mine = synchronized(statusLock) {
             lastStatus = req
             sentRunning = runningNow
