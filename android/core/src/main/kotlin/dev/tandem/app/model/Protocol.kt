@@ -10,8 +10,8 @@ val ProtocolJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
 @Serializable enum class DeliveryKind { Save, Config, Vault }
 @Serializable enum class DeliveryResult { Applied, SkippedLocalChanged, Failed }
 
-/** GET /v1/server-info: no key needed. [protocol] is the server's Tandem-Protocol version. */
-@Serializable data class ServerInfo(val name: String, val protocol: Int, val registrationOpen: Boolean)
+/** GET /v1/server-info: no key needed. [protocol] is the server's Tandem-Protocol version; [version] its release (older servers omit it). */
+@Serializable data class ServerInfo(val name: String, val protocol: Int, val registrationOpen: Boolean, val version: String? = null)
 
 @Serializable data class RegisterRequest(val email: String, val password: String, val deviceName: String, val platform: String)
 @Serializable data class LoginRequest(val email: String, val password: String, val deviceName: String, val platform: String)

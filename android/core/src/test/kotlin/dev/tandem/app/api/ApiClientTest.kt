@@ -51,6 +51,32 @@ class ApiClientTest {
         Unit
     }
 
+    @Test fun sign_in_calls_say_android_by_default() = runBlocking {
+        val key = """{"userId":"u","deviceId":"d","deviceKey":"k"}"""
+        repeat(2) { server.enqueue(MockResponse.Builder().code(200).body(key).build()) }
+        ApiClient(base(), null).redeemPairing("ABCD2345", "Deck")
+        ApiClient(base(), null).login("a@b.c", "pw", "Deck")
+        assertTrue(server.takeRequest().body!!.utf8().contains("\"platform\":\"android\""))
+        assertTrue(server.takeRequest().body!!.utf8().contains("\"platform\":\"android\""))
+    }
+
+    @Test fun a_linux_client_pairs_and_signs_in_as_linux() = runBlocking {
+        val key = """{"userId":"u","deviceId":"d","deviceKey":"k"}"""
+        repeat(3) { server.enqueue(MockResponse.Builder().code(200).body(key).build()) }
+        val c = ApiClient(base(), null, platform = "linux")
+        c.redeemPairing("ABCD2345", "Desktop")
+        c.login("a@b.c", "pw", "Desktop")
+        c.register("a@b.c", "pw", "Desktop")
+        repeat(3) { assertTrue(server.takeRequest().body!!.utf8().contains("\"platform\":\"linux\"")) }
+    }
+
+    @Test fun server_info_reads_the_version_when_the_server_sends_it() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(200).body("""{"name":"Tandem","protocol":1,"registrationOpen":false,"version":"0.1.4"}""").build())
+        val info = ApiClient(base(), null).serverInfo()
+        assertEquals("0.1.4", info.version)
+        assertEquals("1", server.takeRequest().headers["Tandem-Protocol"])
+    }
+
     @Test fun uploadSave_serializes_enum_as_string() = runBlocking {
         server.enqueue(MockResponse.Builder().code(200).body(
             """{"status":"Accepted","itemId":"i","versionId":"v","headVersionId":"h","extra":1}""").build())

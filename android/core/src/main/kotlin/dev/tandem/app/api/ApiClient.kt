@@ -39,12 +39,16 @@ fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
 /** A 401 `device_revoked` (C11): this device was removed on the server, and its key works nowhere now. */
 val ApiException.isRevoked: Boolean get() = status == 401 && code == "device_revoked"
 
-/** [onRevoked] hears every 401 `device_revoked` answer, before the call throws it. */
+/**
+ * [onRevoked] hears every 401 `device_revoked` answer, before the call throws it. [platform] is what pairing, sign-in
+ * and registration register this device as: "android" (the handheld app) or "linux" (the desktop client).
+ */
 class ApiClient(
     private val baseUrl: String,
     private val deviceKey: String?,
     private val http: OkHttpClient = defaultHttpClient(),
     private val onRevoked: () -> Unit = {},
+    private val platform: String = "android",
 ) : Api {
     private fun req(path: String): Request.Builder {
         val b = Request.Builder().url(baseUrl + path).header("Tandem-Protocol", PROTOCOL_VERSION)
@@ -80,15 +84,15 @@ class ApiClient(
 
     override suspend fun register(email: String, password: String, deviceName: String) =
         call("POST", "/v1/auth/register", RegisterRequest.serializer(),
-            RegisterRequest(email, password, deviceName, "android"), DeviceKeyResponse.serializer())!!
+            RegisterRequest(email, password, deviceName, platform), DeviceKeyResponse.serializer())!!
 
     override suspend fun login(email: String, password: String, deviceName: String) =
         call("POST", "/v1/auth/login", LoginRequest.serializer(),
-            LoginRequest(email, password, deviceName, "android"), DeviceKeyResponse.serializer())!!
+            LoginRequest(email, password, deviceName, platform), DeviceKeyResponse.serializer())!!
 
     override suspend fun redeemPairing(code: String, deviceName: String) =
         call("POST", "/v1/pairing/redeem", RedeemPairingRequest.serializer(),
-            RedeemPairingRequest(code, deviceName, "android"), DeviceKeyResponse.serializer())!!
+            RedeemPairingRequest(code, deviceName, platform), DeviceKeyResponse.serializer())!!
 
     override suspend fun putStatus(req: DeviceStatusRequest) {
         call("PUT", "/v1/devices/me/status", DeviceStatusRequest.serializer(), req, null as KSerializer<Unit>?)
