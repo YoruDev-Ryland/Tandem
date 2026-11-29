@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platformLabel } from "../lib/platform";
   import { getDevice, getGames, renameDevice, revokeDevice } from "../lib/api/endpoints";
   import { deviceSaveCounts } from "../lib/deviceStates";
   import { waitingDevices } from "../lib/state/waiting";
@@ -114,7 +115,7 @@
       <p class="loading" aria-busy="true">— — —</p>
     {:else}
       <h1>{name}</h1>
-      {#if status}<p class="sub"><span class="plat">{device.data.summary.platform}</span><span class={status.tone}>{status.text}</span></p>{/if}
+      {#if status}<p class="sub"><span class="plat">{platformLabel(device.data.summary.platform)}</span><span class={status.tone}>{status.text}</span></p>{/if}
 
       <div class="hero">
         {#if counts && counts.total > 0}

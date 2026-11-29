@@ -74,6 +74,17 @@ public class VaultTests
     }
 
     [Fact]
+    public async Task Vault_send_is_refused_for_a_linux_device()
+    {
+        using var f = NewFactory();
+        var s = await TwoDevices(f);
+        var (_, pc) = await f.PairSecondDevice(s.Odin, "Deck", "linux");
+        var up = await Upload(s.Odin, "bios", null, "n", await Files(s.Odin, ("a.bin", "a")));
+
+        await AssertError(await Send(s.Web, up.ItemId, pc.DeviceId), HttpStatusCode.Conflict, "not_supported_on_platform");
+    }
+
+    [Fact]
     public async Task Upload_same_name_creates_new_version()
     {
         using var f = NewFactory();

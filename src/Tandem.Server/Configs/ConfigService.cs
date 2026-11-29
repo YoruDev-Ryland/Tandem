@@ -2,6 +2,7 @@ using System.Text;
 using Tandem.Protocol;
 using Tandem.Server.Blobs;
 using Tandem.Server.Data;
+using Tandem.Server.Devices;
 using Tandem.Server.Events;
 using Tandem.Server.Http;
 using Tandem.Server.Saves;
@@ -291,6 +292,7 @@ public sealed class ConfigService(TandemDbContext db, BlobService blobs, ConfigT
     {
         if (request is null) throw new ApiException(400, "bad_request", "A device is required.");
         await RequireActiveDeviceAsync(userId, request.DeviceId, ct);
+        await DeviceRules.RequireSupportsConfigsAsync(db, request.DeviceId, ct);
 
         SyncGroup group;
         bool joined;

@@ -99,6 +99,20 @@ public class WebApiTests
         Assert.Equal(0, home.Attention.FailedDeliveries24h);
     }
 
+    [Fact]
+    public async Task Home_attention_ignores_shizuku_for_linux_devices()
+    {
+        using var f = NewFactory();
+        var (odin, _) = await f.Register(Email, deviceName: "Odin");
+        var (pc, _) = await f.PairSecondDevice(odin, "Deck", "linux");
+        var web = await f.WebLogin(Email);
+        Assert.True((await pc.PutAsJsonAsync("/v1/devices/me/status", new DeviceStatusRequest("linux", "1.0", false, [], new Dictionary<string, string>()))).IsSuccessStatusCode);
+
+        var home = await Get<HomeResponse>(web, "/v1/web/home");
+
+        Assert.Empty(home.Attention.ShizukuOffDevices);
+    }
+
     private const string CfgPath = "Eden/config/qt-config.ini";
 
     private static async Task<ConfigUploadResponse> Cfg(HttpClient device, string resolution, Guid? baseId)

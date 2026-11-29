@@ -313,6 +313,18 @@ public partial class ConfigSyncTests
     }
 
     [Fact]
+    public async Task Join_group_is_refused_for_a_linux_device()
+    {
+        using var f = NewFactory();
+        var s = await TwoDevices(f);
+        var (_, pc) = await f.PairSecondDevice(s.Odin, "Deck", "linux");
+        await Upload(s.Odin, await Files(s.Odin, (Ini, EdenIni(OdinLink))), null);
+        var group = await CreateGroup(s.Web, s.OdinId);
+
+        await AssertError(await JoinRaw(s.Web, group.Id, pc.DeviceId), HttpStatusCode.Conflict, "not_supported_on_platform");
+    }
+
+    [Fact]
     public async Task Join_group_preserves_previous_solo_version()
     {
         using var f = NewFactory();

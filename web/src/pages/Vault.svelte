@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { syncsConfigs } from "../lib/platform";
   import { getDevices, getVault, sendVault, vaultUpload } from "../lib/api/endpoints";
   import { resource } from "../lib/api/resource.svelte";
   import { EMULATOR_IDS, type VaultItemDto } from "../lib/api/types";
@@ -33,6 +34,7 @@
 
   const vault = resource(getVault, ["vault", "devices"]);
   const devices = resource(getDevices, ["devices"]);
+  const sendTargets = $derived((devices.data ?? []).filter((d) => syncsConfigs(d.platform)));
 
   const CATEGORIES = [
     { value: "bios", label: "BIOS" },
@@ -224,11 +226,11 @@
   </section>
 
   <Dialog bind:open={sending} title={sendTarget ? `Send ${sendTarget.name}` : "Send"}>
-    {#if (devices.data ?? []).length === 0}
-      <Empty text="No devices yet. Pair a handheld first." />
+    {#if sendTargets.length === 0}
+      <Empty text="No devices yet. Pair a device first." />
     {:else}
       <ul class="devices">
-        {#each devices.data ?? [] as d (d.id)}
+        {#each sendTargets as d (d.id)}
           {@const has = holder(d.id)?.current === true}
           <li>
             <button type="button" disabled={has || sendBusy} onclick={() => send(d.id, d.name)}>

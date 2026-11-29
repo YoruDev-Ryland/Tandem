@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { platformLabel } from "../lib/platform";
   import { getDevice, getDevices, getGames } from "../lib/api/endpoints";
   import { resource } from "../lib/api/resource.svelte";
   import type { DeviceSummary } from "../lib/api/types";
@@ -43,7 +44,6 @@
     return () => clearInterval(t);
   });
 
-  const platformName = (p: string) => (p ? p[0]!.toUpperCase() + p.slice(1) : "");
   const COLUMNS = "minmax(0,1fr) 170px 230px 110px 110px";
   const HEADER = ["Device", "Now", "Current saves", "Stored", "Last seen"];
 
@@ -76,13 +76,13 @@
     {:else if !devices.data}
       <p class="loading" aria-busy="true">— — —</p>
     {:else if rows.length === 0}
-      <Empty text="No devices yet. Pair a handheld to start syncing." />
+      <Empty text="No devices yet. Pair a device to start syncing." />
     {:else}
       <List {rows} columns={COLUMNS} header={HEADER} headerEnd={[3, 4]} phoneColumns="minmax(0,1fr) 120px" phoneHide={[2, 3, 4]} minWidth="0px" bind:index onOpen={open} key={(d) => d.id}>
         {#snippet row(d: DeviceSummary)}
           {@const s = deviceStatus(d, now, waiting)}
           {@const c = deviceSaveCounts(gameRows, d.id)}
-          <span class="name ellipsis">{d.name}<span class="plat">{platformName(d.platform)}</span></span>
+          <span class="name ellipsis">{d.name}<span class="plat">{platformLabel(d.platform)}</span></span>
           <span class={s.tone}>{s.text}</span>
           <span class="sm-hide"><span class="saves">
             {#if games.data && c.total > 0}
