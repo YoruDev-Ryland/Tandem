@@ -117,11 +117,15 @@ fun SettingsPage(
                 update != null -> update.text
                 checked -> "Checking for an update"
                 s.autoUpdate -> "Updates install by themselves"
-                else -> "Updates are off"
+                else -> "Updates wait for Check now"
             }
             val fault = if (checkNote != null) checkFault else update?.failed == true
             T(note, TandemType.body, if (fault) ink.fault else ink.ink2, Modifier.alignByBaseline())
             T("Check now", TandemType.action, ink.ink, Modifier.alignByBaseline())
+        }
+        ItemRow({ set(s.copy(autoUpdate = !s.autoUpdate)) }) { ink ->
+            T("Install updates automatically", TandemType.rowPrimary, ink.ink, Modifier.weight(1f).alignByBaseline())
+            T(onOff(s.autoUpdate), TandemType.action, ink.ink, Modifier.alignByBaseline())
         }
         ItemRow({ if (confirmUninstall) { confirmUninstall = false; onUninstall() } else confirmUninstall = true }) { ink ->
             T("Uninstall Tandem", TandemType.rowPrimary, ink.fault, Modifier.weight(1f).alignByBaseline())

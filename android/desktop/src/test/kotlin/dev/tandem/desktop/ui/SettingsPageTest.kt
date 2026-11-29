@@ -40,6 +40,25 @@ class SettingsPageTest {
         )
     }
 
+    @Test fun `auto update toggle sends updateSettings`() {
+        val cmds = FakeCommands()
+        open(cmds)
+        rule.onNodeWithText("Updates install by themselves").assertExists()
+        rule.onNodeWithText("Install updates automatically").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf<IpcRequest>(IpcRequest.UpdateSettings(DesktopSettings(autoUpdate = false))), cmds.sent.toList())
+    }
+
+    @Test fun `the version row says updates wait when automatic installs are off`() {
+        rule.setContent {
+            TandemTheme(true) {
+                SettingsPage(Fx.synced().copy(settings = DesktopSettings(autoUpdate = false)), "Home server", testEnv(), {}, onBack = {})
+            }
+        }
+        rule.onNodeWithText("Updates wait for Check now").assertExists()
+        rule.onNodeWithText("Off", substring = false).assertExists()
+    }
+
     @Test fun `change folder sends the picked folder`() {
         val cmds = FakeCommands()
         open(cmds, picked = "/mnt/games/eden")

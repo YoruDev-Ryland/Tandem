@@ -1,6 +1,7 @@
 # Tandem feature list
 
-As of 2026-11-29. Tandem 0.1.4 is released; 0.2.0 (the Linux client) is in progress. Checked items are shipped; unchecked items are planned. Tick items as they
+As of 2026-11-29. Tandem 0.1.4 is released; 0.2.0 (the Linux client) is in progress.
+Checked items are shipped; unchecked items are planned. Tick items as they
 ship and add new ones under the section they belong to.
 
 ## Server
