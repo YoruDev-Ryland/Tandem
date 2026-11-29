@@ -1,6 +1,6 @@
 # Tandem feature list
 
-As of 2026-11-28. Tandem 0.1.4 is released. Checked items are shipped; unchecked items are planned. Tick items as they
+As of 2026-11-29. Tandem 0.1.4 is released; 0.2.0 (the Linux client) is in progress. Checked items are shipped; unchecked items are planned. Tick items as they
 ship and add new ones under the section they belong to.
 
 ## Server
@@ -70,7 +70,7 @@ All seven sync on Android today. Linux is starting with Eden saves.
 
 | Emulator | System | Android saves | Android states | Android settings | Linux saves |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| Eden | Switch | Yes | No states in Eden | Yes | Planned (first) |
+| Eden | Switch | Yes | No states in Eden | Yes | Yes (saves) |
 | RetroArch | Many | Yes | Yes | Yes | Later |
 | Dolphin | GameCube, Wii | Yes | Yes | Yes | Later |
 | melonDS | DS | Yes | Yes | Yes | Later |
@@ -80,21 +80,21 @@ All seven sync on Android today. Linux is starting with Eden saves.
 
 ## Planned
 
-### Linux PC client (next, saves only)
+### Linux PC client (0.2.0, saves only)
 
-- [ ] Design approved
-- [ ] Share the sync code between the Android app and a Linux program
-- [ ] Sync keeps running in the background, started at login
-- [ ] Sign in or pair with a code from the web UI
-- [ ] Watch save folders and upload changes
-- [ ] Detect a running emulator and hold incoming saves until it closes
-- [ ] Eden on Linux: find its folders (AppImage, package, Flatpak) and its installed games
-- [ ] Eden saves move between the PC and the handhelds
-- [ ] Tray icon with status and a short menu
-- [ ] Window from the tray, like the handheld app (library, conflicts, waiting saves)
-- [ ] Desktop notifications (save waiting for Eden to close, conflict, sign-in problem)
-- [ ] Web UI shows a Linux device sensibly (no Shizuku line)
-- [ ] Install and update the Linux client from GitHub releases
+- [x] Design approved
+- [x] Share the sync code between the Android app and a Linux program
+- [x] Sync keeps running in the background, started at login
+- [x] Sign in or pair with a code from the web UI
+- [x] Watch save folders and upload changes
+- [x] Detect a running emulator and hold incoming saves until it closes
+- [x] Eden on Linux: find its folders (AppImage, package, Flatpak) and its installed games
+- [x] Eden saves move between the PC and the handhelds
+- [x] Tray icon with status and a short menu
+- [x] Window from the tray: one status sheet with what needs you, what is waiting and recent events (no library shelf yet)
+- [x] Desktop notifications (save waiting for Eden to close, conflict, sign-in problem)
+- [x] Web UI shows a Linux device sensibly (no Shizuku line)
+- [x] Install and update the Linux client from GitHub releases (first release pending)
 
 ### After that
 
