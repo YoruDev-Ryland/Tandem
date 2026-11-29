@@ -90,13 +90,16 @@ internal fun describeSetupError(e: Throwable, url: String, serverInfo: Boolean):
 data class Found(val url: String, val info: ServerInfo)
 
 /** What signing in gave: the key goes to the service only at Finish. */
-data class Credentials(val url: String, val key: String, val deviceId: String, val deviceName: String)
+data class Credentials(val url: String, val key: String, val deviceId: String, val deviceName: String) {
+    override fun toString() = "Credentials(url=$url, key=<hidden>, deviceId=$deviceId, deviceName=$deviceName)"
+}
 
 /**
  * First-launch setup, four steps in the window: the server (asks /v1/server-info), pairing with a code or signing in
  * (as platform "linux"), the emulators found here with what the server already holds, and the background choices.
  * Nothing reaches the service until Finish: then [WindowEnv.onFinish] gets the choices (the installer), and the
- * service gets `setCredentials` and the start-at-login and tray choices as settings.
+ * service gets the start-at-login and tray choices as settings, then `setCredentials`. [scope] must outlive the setup
+ * screen (the window's), since signing in ends that screen while Finish may still be running.
  */
 class SetupModel(
     private val scope: CoroutineScope,
@@ -237,10 +240,12 @@ class SetupModel(
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { env.onFinish(choices) }
-                commands.send(IpcRequest.SetCredentials(cr.url, cr.key, cr.deviceName, cr.deviceId))
+                // The choices first: once setCredentials lands the service reports signed in and the window leaves
+                // setup, so nothing after it may matter.
                 currentSettings()?.let {
                     commands.send(IpcRequest.UpdateSettings(it.copy(startAtLogin = choices.startAtLogin, trayIcon = choices.trayIcon)))
                 }
+                commands.send(IpcRequest.SetCredentials(cr.url, cr.key, cr.deviceName, cr.deviceId))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IpcUnavailableException) {
@@ -291,8 +296,9 @@ fun SetupFlow(
     currentSettings: () -> DesktopSettings?,
     onCancel: (() -> Unit)?,
     model: SetupModel? = null,
+    /** Where setup's work runs: pass the window's scope, which outlives this screen (see [SetupModel]). */
+    scope: CoroutineScope = rememberCoroutineScope(),
 ) {
-    val scope = rememberCoroutineScope()
     val m = model ?: remember { SetupModel(scope, env, commands, currentSettings) }
     val c = LocalTandem.current
     val first = remember(m.step, m.withPassword) { FocusRequester() }

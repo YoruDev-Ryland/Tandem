@@ -1,9 +1,9 @@
 package dev.tandem.desktop.ui
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +32,11 @@ import java.io.File
 import java.net.InetAddress
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -50,15 +54,19 @@ fun interface FolderPicker { fun pick(initial: String?): String? }
 /** Sends a request to the service; throws [IpcUnavailableException] when it can't. */
 fun interface Commands { suspend fun send(r: IpcRequest) }
 
-/** `xdg-open`, for http(s) addresses only. */
+/** `xdg-open`, for http(s) addresses only; the process starts on Dispatchers.IO, never on the caller's thread. */
 class XdgOpen(private val log: (String) -> Unit = {}) : UrlOpener {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun open(url: String) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
-        try {
-            ProcessBuilder("xdg-open", url).redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.DISCARD).start()
-        } catch (e: Exception) {
-            log("couldn't open the browser (${e.message})")
+        scope.launch {
+            try {
+                ProcessBuilder("xdg-open", url).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            } catch (e: Exception) {
+                log("couldn't open the browser (${e.message})")
+            }
         }
     }
 }
@@ -178,7 +186,8 @@ fun WindowContent(
     when {
         connected && ((!state!!.signedIn && !state.revoked) || pairAgain) -> {
             SideEffect { onTitle("Tandem") }
-            SetupFlow(env, commands, currentSettings = { latest?.settings }, onCancel = if (pairAgain) ({ pairAgain = false }) else null)
+            SetupFlow(env, commands, currentSettings = { latest?.settings },
+                onCancel = if (pairAgain) ({ pairAgain = false }) else null, scope = scope)
         }
         connected && screen == Screen.Settings && state!!.signedIn -> {
             SideEffect { onTitle("Tandem · Settings") }
@@ -190,6 +199,21 @@ fun WindowContent(
                 onSetupAgain = { pairAgain = true }, problem = problem)
         }
     }
+}
+
+/**
+ * Whether [theme] asks for dark, live; dark until it answers. The read and the watch run on Dispatchers.IO (the portal
+ * is a session-bus connection: a socket connect and auth), never on the composition thread.
+ */
+@Composable
+fun rememberSystemDark(theme: SystemTheme): State<Boolean> {
+    val dark = remember(theme) { mutableStateOf(true) }
+    LaunchedEffect(theme) {
+        dark.value = withContext(Dispatchers.IO) { theme.isDark() }
+        val w = withContext(Dispatchers.IO) { theme.watch { dark.value = it } }
+        try { awaitCancellation() } finally { withContext(NonCancellable + Dispatchers.IO) { w.close() } }
+    }
+    return dark
 }
 
 /** The window's link from the client's flows. */
@@ -208,12 +232,7 @@ fun TandemWindow(client: IpcClient, env: WindowEnv, onCloseRequest: () -> Unit, 
     val state by client.state.collectAsState()
     val connected by client.connected.collectAsState()
     val protocol by client.serverProtocol.collectAsState()
-    var dark by remember { mutableStateOf(true) }
-    LaunchedEffect(env.theme) { dark = withContext(Dispatchers.IO) { env.theme.isDark() } }
-    DisposableEffect(env.theme) {
-        val w = env.theme.watch { dark = it }
-        onDispose { w.close() }
-    }
+    val dark by rememberSystemDark(env.theme)
     var title by remember { mutableStateOf("Tandem") }
     val commands = remember(client) { Commands { client.send(it) } }
     Window(onCloseRequest = onCloseRequest, visible = visible, title = title,
