@@ -40,6 +40,9 @@ class DesktopUpdaterTest {
     private val logs = CopyOnWriteArrayList<String>()
     private val applied = CopyOnWriteArrayList<String>()
     private var auto = true
+    /** What a downloaded AppImage answers to --version; null: it doesn't start. */
+    private var says: String? = "0.2.1"
+    private val ranVersion = CopyOnWriteArrayList<String>()
 
     private val newBytes = ByteArray(300_000) { (it * 31 % 251).toByte() }
     /** What the server answers, by path; a missing path is a 404. */
@@ -93,6 +96,7 @@ class DesktopUpdaterTest {
         latestUrl = server.url("/repos/o/r/releases/latest").toString(),
         log = { logs += it },
         httpsOnly = false,
+        versionOf = { f -> ranVersion += f.name; assertTrue("only a verified, executable download runs", f.canExecute()); says },
     )
 
     private val idle = SyncActivity(waitingWork = emptySet(), queuedUploads = 0, awaitingExit = emptySet(), heldDeliveries = 0)
@@ -247,7 +251,7 @@ class DesktopUpdaterTest {
         publish()
         val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
             appVersion = "0.2.0", autoUpdate = { true }, apply = { throw java.io.IOException("disk full") },
-            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false)
+            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false, versionOf = { "0.2.1" })
         u.check(force = true)
         assertNull(u.installIfIdle { idle })
         assertEquals("Couldn't install 0.2.1: disk full", u.note.value?.text)
@@ -276,4 +280,97 @@ class DesktopUpdaterTest {
     }
 
     private data class UpdateNoteText(val text: String, val failed: Boolean)
+
+    @Test fun `a refused download is never made executable or run`() = runBlocking {
+        publish(sig = sign(newBytes, with = otherKeys))
+        updater().check(force = true)
+        assertTrue(ranVersion.isEmpty())
+        assertOnlyInstalledCopy()
+    }
+
+    @Test fun `a signed download that says it is another version is refused`() = runBlocking {
+        publish()
+        says = "0.2.0"
+        val u = updater()
+        u.check(force = true)
+        assertFalse(u.wantsInstall())
+        assertEquals("0.2.1 wasn't installed: it says it is 0.2.0", u.note.value?.text)
+        assertEquals("old appimage", installer.installed.readText())
+        assertOnlyInstalledCopy()
+    }
+
+    @Test fun `a signed download that doesn't start is refused`() = runBlocking {
+        publish()
+        says = null
+        val u = updater()
+        u.check(force = true)
+        assertFalse(u.wantsInstall())
+        assertEquals("0.2.1 wasn't installed: it doesn't start", u.note.value?.text)
+        assertOnlyInstalledCopy()
+    }
+
+    @Test fun `a malformed asset link is a failed check, not a crash`() = runBlocking {
+        publish()
+        val assets = """
+            {"name": "Tandem-x86_64.AppImage", "size": 10, "browser_download_url": "https://a b/x"},
+            {"name": "Tandem-x86_64.AppImage.sha256", "size": 90, "browser_download_url": "https://a b/y"},
+            {"name": "Tandem-x86_64.AppImage.sig", "size": 64, "browser_download_url": "https://a b/z"}"""
+        routes["/repos/o/r/releases/latest"] = { ok(releaseJson("v0.2.1", assets).toByteArray()) }
+        val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
+            appVersion = "0.2.0", autoUpdate = { true }, apply = { applied += it.name },
+            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, versionOf = { "0.2.1" })
+        var first: CheckResult? = null
+        u.check(force = true) { first = it }
+        assertEquals(CheckResult.Updating("0.2.1"), first)
+        assertEquals("Couldn't download 0.2.1: the release has a link that can't be used", u.note.value?.text)
+        assertOnlyInstalledCopy()
+    }
+
+    @Test fun `an unexpected error in a check is reported, not thrown`() = runBlocking {
+        publish()
+        val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
+            appVersion = "0.2.0", autoUpdate = { true }, apply = { applied += it.name },
+            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false,
+            versionOf = { throw IllegalStateException("boom") })
+        var first: CheckResult? = null
+        val r = u.check(force = true) { first = it }
+        assertEquals(CheckResult.Updating("0.2.1"), first)
+        assertEquals(CheckResult.Failed("boom"), r)
+        assertTrue(u.note.value!!.failed)
+        assertOnlyInstalledCopy()
+    }
+
+    @Test fun `under the unit the update exits non-zero for systemd`() = runBlocking {
+        publish()
+        val exits = CopyOnWriteArrayList<Int>()
+        val underUnit = Installer(home, null, run = { 0 }, paths = paths, spawn = {}, versionOf = { null },
+            env = mapOf("INVOCATION_ID" to "x"))
+        File(home, ".config/systemd/user/tandem.service").apply { parentFile.mkdirs(); writeText("[Unit]\n") }
+        val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
+            appVersion = "0.2.0", autoUpdate = { true },
+            apply = { f -> installAndRestart(underUnit, paths.runtime, f, { logs += it }, exit = { exits += it }) },
+            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false, versionOf = { "0.2.1" })
+        u.check(force = true)
+        assertNull(u.installIfIdle { idle })
+        assertEquals(listOf(75), exits)
+        assertArrayEquals(newBytes, installer.installed.readBytes())
+    }
+
+    @Test fun `an update that can't restart keeps the service running and says so`() = runBlocking {
+        publish()
+        val exits = CopyOnWriteArrayList<Int>()
+        // No unit, and no starter can run.
+        val stuck = Installer(home, null, run = { 0 }, paths = paths, spawn = { throw java.io.IOException("no /bin/sh") }, versionOf = { null },
+            env = emptyMap(), selfCgroup = { null })
+        val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
+            appVersion = "0.2.0", autoUpdate = { true },
+            apply = { f -> installAndRestart(stuck, paths.runtime, f, { logs += it }, exit = { exits += it }) },
+            latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false, versionOf = { "0.2.1" })
+        u.check(force = true)
+        assertNull(u.installIfIdle { idle })
+        assertTrue(exits.isEmpty())
+        assertEquals(UpdateNoteText("Couldn't restart onto 0.2.1: the new service couldn't be started (no /bin/sh)", failed = true),
+            u.note.value?.let { UpdateNoteText(it.text, it.failed) })
+        assertFalse(u.wantsInstall())
+    }
 }

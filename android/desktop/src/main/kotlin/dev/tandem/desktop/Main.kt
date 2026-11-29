@@ -144,7 +144,7 @@ private suspend fun serve(paths: DesktopPaths, log: (String) -> Unit, stop: () -
             (built?.state?.value?.settings ?: readJson(File(paths.state, "settings.json"), DesktopSettings.serializer()))
                 ?.autoUpdate ?: true
         },
-        apply = { f -> installAndRestart(installer, paths.runtime, f, log, stop) },
+        apply = { f -> installAndRestart(installer, paths.runtime, f, log, exit = { code -> exitProcess(code) }) },
         log = log,
     ) else null
     service = DesktopService(paths, { u, k -> ApiClient(u, k, platform = "linux") }, LinuxFs(), notifier, log = log, updater = updater)

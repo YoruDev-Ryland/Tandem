@@ -17,6 +17,22 @@ import javax.imageio.ImageIO
 /** How the service starts: a systemd user unit, or (no working systemd) an autostart entry. */
 enum class ServiceMode { Systemd, Autostart }
 
+/** What the service does after an update replaced the installed copy ([Installer.restartSelf]). */
+sealed interface SelfRestart {
+    /**
+     * Running under the unit: exit with [code] (not 0), so the unit's `Restart=on-failure` starts the installed copy
+     * after `RestartSec`. No systemctl call, so nothing can fail half way.
+     */
+    data class ExitForSystemd(val code: Int = EXIT_FOR_RESTART) : SelfRestart
+    /** Not under the unit: a starter is waiting for this process to exit; exit 0. */
+    data object ExitNow : SelfRestart
+    /** No way to bring the new copy up: keep running (the old file stays open, so syncing goes on). */
+    data class Stay(val reason: String) : SelfRestart
+}
+
+/** EX_TEMPFAIL: an exit that isn't success, so systemd's Restart=on-failure restarts the service. */
+const val EXIT_FOR_RESTART = 75
+
 /**
  * Installs Tandem for this user from the AppImage it runs from ([appImage], `$APPIMAGE`), with no root: the copy
  * at `~/.local/share/tandem/Tandem.AppImage`, the systemd user unit, the tray autostart entry, the app-menu entry and
@@ -44,6 +60,8 @@ class Installer(
     /** SIGTERM to a process already checked to be a Tandem service. */
     private val signal: (Long) -> Unit = { pid -> ProcessHandle.of(pid).ifPresent { it.destroy() } },
     private val stopWaitMillis: Long = 10_000,
+    /** This process's cgroup (/proc/self/cgroup), to tell whether it runs under the unit. */
+    private val selfCgroup: () -> String? = { runCatching { File("/proc/self/cgroup").readText() }.getOrNull() },
 ) {
     private val configHome = paths.configHome
     private val dataHome = paths.dataHome
@@ -117,16 +135,27 @@ class Installer(
     }
 
     /**
-     * The service restarting itself on the installed copy, after an update. With the unit: systemd's restart, queued
-     * without waiting for it (`--no-block`; systemd stops this process as part of it). Without: a small shell that
-     * waits for this process to exit, then starts the installed service. The caller exits next either way.
+     * How the service restarts itself on the installed copy after an update; the caller acts on the answer.
+     * - Under the unit ($INVOCATION_ID set, or this process in tandem.service's cgroup): [SelfRestart.ExitForSystemd].
+     *   No systemctl: a starter would die with the unit's cgroup, and exit 0 would leave the unit stopped.
+     * - Otherwise: a small shell that waits for this process to exit, then starts the installed service
+     *   ([SelfRestart.ExitNow]).
+     * - When neither can work: [SelfRestart.Stay].
      */
-    fun restartSelf() {
-        if (unit.exists() && systemctl("--no-block", "restart", "tandem")) return
-        if (!isInstalled()) return
+    fun restartSelf(): SelfRestart {
+        if (!isInstalled()) return SelfRestart.Stay("Tandem isn't installed")
+        if (unit.exists() && underUnit()) return SelfRestart.ExitForSystemd()
         val pid = ProcessHandle.current().pid()
-        spawn(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path))
+        return try {
+            spawn(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path))
+            SelfRestart.ExitNow
+        } catch (e: Exception) {
+            SelfRestart.Stay("the new service couldn't be started (${e.message ?: e.javaClass.simpleName})")
+        }
     }
+
+    private fun underUnit(): Boolean =
+        !env["INVOCATION_ID"].isNullOrBlank() || selfCgroup()?.lineSequence()?.any { it.endsWith("/tandem.service") } == true
 
     private fun awaitFree(lock: File) {
         val end = System.currentTimeMillis() + stopWaitMillis

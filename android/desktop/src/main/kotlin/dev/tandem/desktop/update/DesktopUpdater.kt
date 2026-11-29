@@ -15,7 +15,9 @@ import dev.tandem.app.update.decide
 import dev.tandem.app.update.parseRelease
 import dev.tandem.app.update.parseSha256
 import dev.tandem.desktop.install.Installer
+import dev.tandem.desktop.install.SelfRestart
 import dev.tandem.desktop.install.UiInstance
+import dev.tandem.desktop.install.appImageVersion
 import dev.tandem.desktop.ipc.IpcMessage
 import dev.tandem.desktop.ipc.IpcRequest
 import dev.tandem.desktop.ipc.IpcServer
@@ -46,7 +48,7 @@ const val APPIMAGE_SHA_ASSET = "$APPIMAGE_ASSET.sha256"
 const val APPIMAGE_SIG_ASSET = "$APPIMAGE_ASSET.sig"
 
 /** The largest AppImage the updater downloads. */
-const val MAX_APPIMAGE_BYTES = 512L * 1024 * 1024
+const val MAX_APPIMAGE_BYTES = 256L * 1024 * 1024
 
 const val DEFAULT_UPDATE_REPO = "YoruDev-Ryland/Tandem"
 
@@ -88,6 +90,12 @@ sealed interface CheckResult {
 private class Refused(val reason: String) : Exception(reason)
 
 /**
+ * Thrown by [DesktopUpdater]'s apply when the installed copy was replaced but the service can't restart onto it: it
+ * keeps running from the old file and says so.
+ */
+class RestartFailed(val reason: String) : Exception(reason)
+
+/**
  * The Linux client's self-update, run by the service. It checks GitHub ([CheckSchedule], as on Android) for a newer
  * release of [repo], downloads its AppImage into [dir] (the installed copy's folder) with its checksum and signature,
  * and keeps it only when the Ed25519 signature by [publicKey] holds; anything else is deleted and the reason shown
@@ -112,6 +120,8 @@ class DesktopUpdater(
     private val log: (String) -> Unit = {},
     private val maxBytes: Long = MAX_APPIMAGE_BYTES,
     private val httpsOnly: Boolean = true,
+    /** What a downloaded AppImage says it is (`<file> --version`, bounded); null when it doesn't start. */
+    private val versionOf: (File) -> String? = ::appImageVersion,
 ) {
     /** This build's versionCode; null for a development build ("0.1.0-dev", "dev"), which never updates. */
     private val installedCode: Int? = ReleaseTag.versionCode("v$appVersion")?.takeUnless { appVersion.endsWith("-dev") }
@@ -183,7 +193,7 @@ class DesktopUpdater(
     /**
      * Asks GitHub when a check is due and automatic updates are on, or always with [force]. [userAsked] (Check now)
      * also marks a newer release to be installed whatever the setting says. [found] hears the answer as soon as it is
-     * known, before a download (the IPC reply goes out then); the return value is the final outcome.
+     * known, before a download (the IPC reply goes out then), and only once; the return value is the final outcome.
      */
     suspend fun check(
         sessionStart: Boolean = false,
@@ -191,11 +201,25 @@ class DesktopUpdater(
         userAsked: Boolean = false,
         found: (CheckResult) -> Unit = {},
     ): CheckResult {
+        val told = java.util.concurrent.atomic.AtomicBoolean(false)
+        return checkOnce(sessionStart, force, userAsked) { if (told.compareAndSet(false, true)) found(it) }
+    }
+
+    /** [check], with [found] called at most once. */
+    private suspend fun checkOnce(sessionStart: Boolean, force: Boolean, userAsked: Boolean, found: (CheckResult) -> Unit): CheckResult {
         if (off) return CheckResult.Failed("this is a development build, which doesn't update itself").also(found)
         if (!force && (!autoUpdate() || !CheckSchedule.due(clock(), store.data.value.lastCheckAt, sessionStart))) return CheckResult.Skipped
         if (!checking.tryLock()) return CheckResult.Skipped.also(found)
         try {
             return withContext(Dispatchers.IO) { runCheck(userAsked, found) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Nothing in a check may stop the service: say what went wrong and leave it for the next one.
+            log("update check failed: ${e.javaClass.simpleName}: ${e.message}")
+            dir.listFiles()?.filter { it.name.startsWith(PART_PREFIX) && it.path != store.data.value.ready?.path }?.forEach { it.delete() }
+            save { it.copy(lastError = "Couldn't check for updates: ${e.message ?: e.javaClass.simpleName}") }
+            return CheckResult.Failed(e.message ?: e.javaClass.simpleName).also(found)
         } finally {
             checking.unlock()
             setTransient(null)
@@ -270,10 +294,17 @@ class DesktopUpdater(
             if (sig.size != ED25519_SIG_BYTES) return fail("$name wasn't installed: its signature can't be read")
             getTo(r.apk.url, part, r.apk.size)
             if (part.length() != r.apk.size) return fail("Couldn't download $name: the download was cut short")
-            Files.setPosixFilePermissions(part.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
             // The signature is the trust: a checksum from the same release only catches a damaged download.
-            val got = verifyAndHash(part, sig, publicKey) ?: return fail("$name wasn't installed: its signature doesn't match")
+            val got = try {
+                verifyAndHash(part, sig, publicKey)
+            } catch (e: OutOfMemoryError) {
+                return fail("$name wasn't installed: there isn't enough memory to check its signature")
+            } ?: return fail("$name wasn't installed: its signature doesn't match")
             if (got != sha) return fail("$name wasn't installed: its checksum doesn't match $APPIMAGE_SHA_ASSET")
+            // Executable only once it is known to be ours; then it must say it is the release it came as.
+            Files.setPosixFilePermissions(part.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+            val says = versionOf(part) ?: return fail("$name wasn't installed: it doesn't start")
+            if (says != name) return fail("$name wasn't installed: it says it is $says")
             save { it.copy(ready = ReadyApk(part.path, name, r.versionCode, got), lastError = null, installWanted = userAsked, failedInstall = null) }
             log("update $name downloaded and its signature checked")
             if (wantsInstall()) nudges.value++
@@ -313,7 +344,12 @@ class DesktopUpdater(
         if (!installing.tryLock()) return
         try {
             val file = File(ready.path)
-            val sha = withContext(Dispatchers.IO) { if (file.isFile) sha256Hex(file) else null }
+            val sha = try {
+                withContext(Dispatchers.IO) { if (file.isFile) sha256Hex(file) else null }
+            } catch (e: IOException) {
+                log("update ${ready.versionName}: can't read the download (${e.message})")
+                null
+            }
             if (sha == null) return save { it.copy(ready = null, installWanted = false) }
             if (sha != ready.sha256) {
                 file.delete()
@@ -328,6 +364,11 @@ class DesktopUpdater(
                 withContext(Dispatchers.IO) { apply(file) }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: RestartFailed) {
+                // The installed copy is the new one; this process keeps syncing from the old file until it restarts.
+                log("update ${ready.versionName} is in place but the service couldn't restart onto it: ${e.reason}")
+                transient = null
+                return save { it.copy(ready = null, installWanted = false, failedInstall = ready.versionCode, lastError = "Couldn't restart onto ${ready.versionName}: ${e.reason}") }
             } catch (e: Exception) {
                 log("update ${ready.versionName} not installed: ${e.message}")
                 transient = null
@@ -359,6 +400,8 @@ class DesktopUpdater(
         }
     } catch (e: IOException) {
         throw Refused("GitHub can't be reached")
+    } catch (e: IllegalArgumentException) {
+        throw Refused("the release has a link that can't be used")
     }
 
     private fun getTo(url: String, to: File, size: Long) {
@@ -366,6 +409,8 @@ class DesktopUpdater(
             http.newCall(request(url, json = false)).execute()
         } catch (e: IOException) {
             throw Refused("GitHub can't be reached")
+        } catch (e: IllegalArgumentException) {
+            throw Refused("the release has a link that can't be used")
         }
         resp.use {
             if (!it.isSuccessful) throw Refused("GitHub answered ${it.code}")
@@ -404,17 +449,23 @@ private fun sha256Hex(file: File): String {
 
 /**
  * The service's [DesktopUpdater.apply]: moves the checked download over the installed copy (one rename, in the same
- * folder), tells a running UI to relaunch from it, has the service restarted on it ([Installer.restartSelf]) and
- * [stop]s this one.
+ * folder), then restarts onto it as [Installer.restartSelf] says: under the unit by exiting non-zero (the unit's
+ * Restart=on-failure brings up the new copy after RestartSec), otherwise by exiting 0 once a starter waits. A running
+ * UI is told to relaunch only then. When no restart can work it throws [RestartFailed] and this process keeps
+ * syncing. [exit] ends the process with a code.
  */
-suspend fun installAndRestart(installer: Installer, runtime: File, file: File, log: (String) -> Unit, stop: () -> Unit) {
+suspend fun installAndRestart(installer: Installer, runtime: File, file: File, log: (String) -> Unit, exit: (Int) -> Unit) {
     if (!installer.isInstalled()) throw IOException("Tandem isn't installed")
     installer.upgradeFrom(file, move = true)
-    log("the installed copy is updated; restarting")
+    val code = when (val plan = installer.restartSelf()) {
+        is SelfRestart.Stay -> throw RestartFailed(plan.reason)
+        is SelfRestart.ExitForSystemd -> plan.code
+        SelfRestart.ExitNow -> 0
+    }
+    log("the installed copy is updated; restarting (exit $code)")
     UiInstance.tell(runtime, UiInstance.RELAUNCH)
-    installer.restartSelf()
     delay(1_000)
-    stop()
+    exit(code)
 }
 
 /**
@@ -427,6 +478,11 @@ fun registerUpdateHandler(server: IpcServer, updater: DesktopUpdater, scope: Cor
         scope.launch {
             try {
                 first.complete(updater.check(force = true, userAsked = true) { first.complete(it) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Never let a check take the service's scope (and with it sync and this socket) down.
+                first.complete(CheckResult.Failed(e.message ?: e.javaClass.simpleName))
             } finally {
                 first.complete(CheckResult.Failed("the check stopped"))
             }

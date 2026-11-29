@@ -118,6 +118,33 @@ class DesktopServiceTest {
 
     private fun count(r: String) = synchronized(requests) { requests.count { it == r } }
 
+    @Test fun `an update step that throws leaves the service syncing`() = runTest {
+        eden(running = false)
+        val logs: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val updater = dev.tandem.desktop.update.DesktopUpdater(
+            repo = "o/r",
+            publicKey = java.security.KeyPairGenerator.getInstance("Ed25519").generateKeyPair().public,
+            store = dev.tandem.app.update.UpdateStore(File(tmp.root, "update.json")),
+            dir = tmp.newFolder("install"),
+            appVersion = "0.2.0",
+            autoUpdate = { throw IllegalStateException("settings unreadable") },   // every check and install asks this first
+            apply = { error("never") },
+            latestUrl = url() + "/latest",
+        )
+        val s = DesktopService(paths, api = { u, k -> ApiClient(u, k) }, fs = LinuxFs(proc), notifier = notifier,
+            clock = { BASE + testScheduler.currentTime }, elapsed = { testScheduler.currentTime }, log = { logs += it },
+            updater = updater, installPollMillis = 1_000)
+        s.setCredentials(url(), "k", "Desk")
+        backgroundScope.launch { s.run() }
+        settle("the first full scan's status") { count("PUT /v1/devices/me/status") >= 1 }
+        settle("the update step failed and was logged") { logs.any { it.startsWith("update check failed: IllegalStateException") } }
+        // Still syncing afterwards: the next status goes out on its own schedule.
+        val before = count("PUT /v1/devices/me/status")
+        repeat(20) { testScheduler.advanceTimeBy(60_000); drain() }
+        assertTrue("status after the failure: $requests", count("PUT /v1/devices/me/status") > before || count("GET /v1/deliveries") > 1)
+        assertTrue(logs.toString(), logs.none { it.startsWith("session failed") })
+    }
+
     @Test fun `key file is written with mode 0600`() = runTest {
         val s = service()
         s.setCredentials(url(), "secret-device-key", "Desk")

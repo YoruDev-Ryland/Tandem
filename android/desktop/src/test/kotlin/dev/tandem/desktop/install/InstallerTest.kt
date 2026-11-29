@@ -35,8 +35,11 @@ class InstallerTest {
         appImage: File? = download,
         systemctl: (List<String>) -> Int = { 0 },
         versions: Map<String, String> = emptyMap(),
+        env: Map<String, String> = emptyMap(),
+        cgroup: String? = "0::/user.slice/user-1000.slice/session-2.scope\n",
+        spawn: (List<String>) -> Unit = { spawned += it },
     ) = Installer(home, appImage, run = { ran += it; if (it.firstOrNull() == "systemctl") systemctl(it) else 0 },
-        paths = paths(), spawn = { spawned += it }, versionOf = { f -> versions[f.readText()] }, env = emptyMap())
+        paths = paths(), spawn = spawn, versionOf = { f -> versions[f.readText()] }, env = env, selfCgroup = { cgroup })
 
     private val installed get() = File(home, ".local/share/tandem/Tandem.AppImage")
     private val unit get() = File(home, ".config/systemd/user/tandem.service")
@@ -313,21 +316,49 @@ class InstallerTest {
         assertEquals("rwxr-xr-x", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(installed.toPath())))
     }
 
-    @Test fun `the service restarts itself through systemd without waiting on the job`() {
+    @Test fun `under the unit the service exits non-zero for systemd to restart it, without systemctl`() {
+        var failing = false
+        val i = installer(systemctl = { if (failing) 1 else 0 }, env = mapOf("INVOCATION_ID" to "abc123"))
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        assertTrue(unit.exists())
+        failing = true   // systemctl would fail now: it isn't called at all
+        ran.clear(); spawned.clear()
+        assertEquals(SelfRestart.ExitForSystemd(75), i.restartSelf())
+        assertTrue(ran.toString(), ran.isEmpty())
+        assertTrue(spawned.isEmpty())
+        // The unit restarts a non-zero exit, after a pause (so a failing new copy can't spin).
+        assertTrue(unit.readText().contains("Restart=on-failure\nRestartSec=5\n"))
+    }
+
+    @Test fun `the unit's cgroup also counts as running under it`() {
+        val i = installer(cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tandem.service\n")
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        assertEquals(SelfRestart.ExitForSystemd(), i.restartSelf())
+    }
+
+    @Test fun `a unit this process doesn't run under gets a starter that waits for it to exit`() {
         val i = installer()
         i.install(startAtLogin = true, tray = true, menuEntry = true)
-        ran.clear(); spawned.clear()
-        i.restartSelf()
-        assertEquals(listOf(listOf("systemctl", "--user", "--no-block", "restart", "tandem")), ran)
-        assertTrue(spawned.isEmpty())
+        spawned.clear()
+        assertEquals(SelfRestart.ExitNow, i.restartSelf())
+        val pid = ProcessHandle.current().pid()
+        assertEquals(listOf(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path)), spawned)
     }
 
     @Test fun `without systemd the service leaves a starter that waits for it to exit`() {
         val i = installer(systemctl = { 1 })
         i.install(startAtLogin = true, tray = true, menuEntry = true)
+        assertFalse(unit.exists())
         spawned.clear()
-        i.restartSelf()
-        val pid = ProcessHandle.current().pid()
-        assertEquals(listOf(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path)), spawned)
+        assertEquals(SelfRestart.ExitNow, i.restartSelf())
+        assertEquals("/bin/sh", spawned.single().first())
+    }
+
+    @Test fun `when no starter can run the service stays up`() {
+        val i = installer(systemctl = { 1 }, spawn = { throw java.io.IOException("no /bin/sh") })
+        // install's own fallback spawn would throw too: put the copy in place by hand.
+        installed.apply { parentFile.mkdirs(); writeText("appimage v2") }
+        assertEquals(SelfRestart.Stay("the new service couldn't be started (no /bin/sh)"), i.restartSelf())
+        assertEquals(SelfRestart.Stay("Tandem isn't installed"), installer().also { installed.delete() }.restartSelf())
     }
 }

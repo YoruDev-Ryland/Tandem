@@ -330,24 +330,40 @@ class DesktopService(
         launch { u.note.collect { publish() } }
         launch {
             while (true) {
-                u.check()
+                guarded("update check") { u.check() }
                 delay(CheckSchedule.POLL_MS)
             }
         }
         val ticks = flow { while (true) { emit(Unit); delay(installPollMillis) } }
         merge(ticks, u.installNudges.map { }).collect {
-            if (!u.wantsInstall()) return@collect
-            val s = session
-            when {
-                s?.isLive == true -> s.offer(SyncWork.InstallUpdate)
-                s == null && syncLock.tryLock() -> try {
-                    log("installing the update: no sync session is running")
-                    u.install()
-                } finally {
-                    syncLock.unlock()
+            guarded("update install") {
+                if (!u.wantsInstall()) return@guarded
+                val s = session
+                when {
+                    s?.isLive == true -> s.offer(SyncWork.InstallUpdate)
+                    s == null && syncLock.tryLock() -> try {
+                        log("installing the update: no sync session is running")
+                        u.install()
+                    } finally {
+                        syncLock.unlock()
+                    }
+                    else -> {}   // a session is starting: its queue takes it once it runs
                 }
-                else -> {}   // a session is starting: its queue takes it once it runs
             }
+        }
+    }
+
+    /**
+     * Runs one step of the updater so that nothing it throws reaches [run]'s scope: an update problem is logged and
+     * waits for the next try, and sync and the socket go on.
+     */
+    private suspend fun guarded(what: String, step: suspend () -> Unit) {
+        try {
+            step()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            log("$what failed: ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
@@ -489,9 +505,11 @@ class DesktopService(
         override fun onRevoked(key: String) = this@DesktopService.onRevoked(key)
         override fun sessionStarted() {
             askNeedsYou()
-            updater?.let { u -> scope.launch { u.check(sessionStart = true) } }
+            updater?.let { u -> scope.launch { guarded("update check") { u.check(sessionStart = true) } } }
         }
-        override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) { updater?.installIfIdle(activity) }
+        override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) {
+            updater?.let { u -> guarded("update install") { u.installIfIdle(activity) } }
+        }
         override fun versionOf(pkg: String): String? = null   // Eden's version isn't known from its files
         override val rescans: RescanSlot get() = this@DesktopService.rescans
         override fun uploaded(item: UploadedItem) = onUploaded(item)

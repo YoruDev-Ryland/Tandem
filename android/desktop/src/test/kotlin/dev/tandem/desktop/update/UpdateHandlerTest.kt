@@ -57,7 +57,7 @@ class UpdateHandlerTest {
         val dir = File(root, "share/tandem").apply { mkdirs() }
         val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(root, "update.json")), dir = dir,
             appVersion = "0.2.0", autoUpdate = { false }, apply = { applied += it },
-            latestUrl = gh.url("/latest").toString(), log = { logs += it }, httpsOnly = false)
+            latestUrl = gh.url("/latest").toString(), log = { logs += it }, httpsOnly = false, versionOf = { "0.2.1" })
         val server = IpcServer(File(root, "run").toPath(), MutableStateFlow(state()), "0.2.0", { logs += it })
         registerUpdateHandler(server, u, scope)
         scope.launch { server.run() }
