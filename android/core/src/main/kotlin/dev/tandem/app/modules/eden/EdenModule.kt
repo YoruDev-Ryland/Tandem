@@ -6,9 +6,19 @@ import dev.tandem.app.model.InstalledGame
 import dev.tandem.app.model.ItemKind
 import dev.tandem.app.modules.*
 
-/** [internalRoot] replaces /storage/emulated/0 (for tests). */
-class EdenModule(private val internalRoot: String = "/storage/emulated/0") : EmulatorModule {
+/**
+ * Eden (yuzu family). [layout] picks the platform's folders: Android's app data (the default), or Linux's install
+ * kinds (see [EdenLayout.Linux]). Saves, profiles and title ids work the same on both.
+ */
+class EdenModule(layout: EdenLayout = EdenLayout.Android()) : EmulatorModule {
+    /** [internalRoot] replaces /storage/emulated/0 (for tests). */
+    constructor(internalRoot: String) : this(EdenLayout.Android(internalRoot))
+
+    private val internalRoot = (layout as? EdenLayout.Android)?.internalRoot ?: "/storage/emulated/0"
+    private val linux = layout as? EdenLayout.Linux
+
     private fun rooted(p: String): String {
+        if (linux != null) return p
         val c = Paths.canonical(p)
         return if (internalRoot != "/storage/emulated/0" && c.startsWith("/storage/emulated/0")) internalRoot + c.removePrefix("/storage/emulated/0") else c
     }
@@ -16,7 +26,8 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
     override val emulatorId = "eden"
 
     override val displayName = "Eden"
-    override val packages = listOf("dev.eden.eden_emulator", "dev.eden.eden_emulator.combo", "dev.igawa6.edenduo")
+    override val packages =
+        if (linux != null) listOf("eden") else listOf("dev.eden.eden_emulator", "dev.eden.eden_emulator.combo", "dev.igawa6.edenduo")
 
     private val hex16 = Regex("[0-9A-Fa-f]{16}")
     private val hex32 = Regex("[0-9A-Fa-f]{32}")
@@ -24,15 +35,46 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
     private val userId = "0000000000000000"
 
     override fun detect(fs: Fs, settings: DeviceSettings): Detected? {
+        if (linux != null) return detectLinux(fs, linux)
         val pkg = activePackage(fs.installedPackages(), settings) ?: return null
         val root = rooted("/sdcard/Android/data/$pkg/files")
         val cfg = readConfig(fs, root)
         return Detected(emulatorId, pkg, "", root, mapOf("saveRoot" to saveRoot(cfg, root), "nand" to nand(cfg, root), "INTERNAL" to internalRoot))
     }
 
+    /**
+     * Linux: the override when its folder exists, else the first Flatpak (any app id containing "eden") or XDG data
+     * folder that has a nand (its own `nand`, or the one its qt-config.ini names). [Detected.pkg] is the install kind.
+     */
+    private fun detectLinux(fs: Fs, l: EdenLayout.Linux): Detected? {
+        fun found(kind: String, root: String, cfg: Map<String, String>) = Detected(emulatorId, kind, "", root,
+            mapOf("saveRoot" to saveRoot(cfg, root), "nand" to nand(cfg, root)))
+        l.override?.takeIf { fs.stat(it)?.isDir == true }?.let { return found(OVERRIDE, it, readIni(fs, linuxConfigFile(l, OVERRIDE))) }
+        val candidates = fs.list("${l.home}/.var/app")
+            .filter { it.isDir && it.path.substringAfterLast('/').contains("eden", ignoreCase = true) }
+            .sortedBy { it.path }
+            .map { "$FLATPAK${it.path.substringAfterLast('/')}" to "${it.path}/data/eden" } +
+            (XDG to "${l.dataHome}/eden")
+        for ((kind, root) in candidates) {
+            val cfg = readIni(fs, linuxConfigFile(l, kind))
+            if (fs.stat("$root/nand")?.isDir == true || fs.stat(nand(cfg, root))?.isDir == true) return found(kind, root, cfg)
+        }
+        return null
+    }
+
+    /** qt-config.ini for a Linux install kind: the Flatpak's own config folder, else XDG's (also for the override). */
+    private fun linuxConfigFile(l: EdenLayout.Linux, kind: String): String =
+        if (kind.startsWith(FLATPAK)) "${l.home}/.var/app/${kind.removePrefix(FLATPAK)}/config/eden/qt-config.ini"
+        else "${l.configHome}/eden/qt-config.ini"
+
+    /** The parsed config for [d]: config/config.ini in the data root on Android, qt-config.ini on Linux. */
+    private fun configOf(fs: Fs, d: Detected): Map<String, String> =
+        if (linux != null) readIni(fs, linuxConfigFile(linux, d.pkg)) else readConfig(fs, d.dataRoot)
+
     /** Parsed Qt ini: plain keys, the first non-empty value wins, flattened; keeps "Paths\x" and bare "x" forms. */
-    internal fun readConfig(fs: Fs, dataRoot: String): Map<String, String> {
-        val p = "$dataRoot/config/config.ini"
+    internal fun readConfig(fs: Fs, dataRoot: String): Map<String, String> = readIni(fs, "$dataRoot/config/config.ini")
+
+    private fun readIni(fs: Fs, p: String): Map<String, String> {
         if (!fs.exists(p)) return emptyMap()
         val out = LinkedHashMap<String, String>()
         fs.openRead(p).bufferedReader().useLines { lines ->
@@ -85,10 +127,9 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
             val k = normalizeTitleId(id)
             if (found[k] == null) found[k] = name
         }
-        val cfg = readConfig(fs, d.dataRoot)
         val dirs = LinkedHashSet<String>()
-        cfg.filterKeys { Regex("Paths\\\\gamedirs\\\\\\d+\\\\path").matches(it) }.values
-            .mapNotNullTo(dirs) { ContentUris.toPath(it, d.extraRoots) }
+        configOf(fs, d).filterKeys { Regex("Paths\\\\gamedirs\\\\\\d+\\\\path").matches(it) }.values
+            .mapNotNullTo(dirs) { if (linux != null) linuxGameDir(fs, d, it) else ContentUris.toPath(it, d.extraRoots) }
         settings.romDirs.mapTo(dirs) { Paths.canonical(it) }
         for (dir in dirs) {
             for (f in fs.walk(dir)) {
@@ -104,6 +145,13 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
         }
         saveItems(fs, d).forEach { add(it.gameKey, null) }
         return found.map { (k, v) -> InstalledGame(k, v) }.sortedBy { it.gameKey }
+    }
+
+    /** A Linux gamedir entry as a folder to scan: `UserNAND` is the NAND's registered contents, `SDMC`/`SysNAND` none. */
+    private fun linuxGameDir(fs: Fs, d: Detected, entry: String): String? = when (entry) {
+        "SDMC", "SysNAND" -> null
+        "UserNAND" -> "${nandOf(d)}/user/Contents/registered"
+        else -> entry.takeIf { it.startsWith("/") && fs.stat(it)?.isDir == true }
     }
 
     /** Maps update (low 12 bits 0x800) and DLC (non-zero low bits) title ids to the base application id. */
@@ -137,7 +185,9 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
         }
     } catch (fu: FsUnavailableException) { throw fu } catch (_: Exception) { null }
 
+    /** Nothing on Linux: config sync is Android-only for now. */
     override fun configBundle(fs: Fs, d: Detected): ConfigBundleFiles {
+        if (linux != null) return ConfigBundleFiles(emptyMap())
         val cfg = "${d.dataRoot}/config"
         val out = sortedMapOf<String, String>()
         if (fs.exists("$cfg/config.ini")) out["data/config/config.ini"] = "$cfg/config.ini"
@@ -163,10 +213,10 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
     /**
      * Keys (prod.keys, title.keys) go to the yuzu-family `keys` folder next to `config` and `nand` in Eden's data
      * folder. Firmware is not placed: it is installed from inside Eden, and this module doesn't know the NAND's
-     * registered-content layout well enough to write into it.
+     * registered-content layout well enough to write into it. Nothing on Linux (vault sync is Android-only for now).
      */
     override fun vaultTarget(fs: Fs, d: Detected, category: String, name: String): String? =
-        if (category == "keys") "${d.dataRoot}/keys" else null
+        if (category == "keys" && linux == null) "${d.dataRoot}/keys" else null
 
     override fun vaultFolderIsTarget(category: String) = category == "keys"
 
@@ -174,4 +224,10 @@ class EdenModule(private val internalRoot: String = "/storage/emulated/0") : Emu
         fs.list("${nandOf(d)}/system/save/8000000000000010/su/avators").asSequence()
             .map { it.path.substringAfterLast('/').substringBeforeLast('.') }
             .firstOrNull { hex32.matches(it) }?.uppercase()
+
+    private companion object {
+        const val OVERRIDE = "override"
+        const val FLATPAK = "flatpak:"
+        const val XDG = "xdg"
+    }
 }
