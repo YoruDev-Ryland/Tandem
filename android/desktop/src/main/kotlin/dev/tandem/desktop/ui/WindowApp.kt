@@ -143,6 +143,8 @@ data class WindowEnv(
     val home: String = System.getProperty("user.home").orEmpty(),
     /** Setup's Finish: install the autostart, tray and menu entries (Task 11). May block; runs off the UI thread. */
     val onFinish: (SetupChoices) -> Unit = {},
+    /** After Finish signed this PC in: the window may hand over to the installed copy. */
+    val onSetupDone: () -> Unit = {},
     /** Setup step 1's Quit, and Close after an uninstall. */
     val onQuit: () -> Unit = {},
     /** Tandem was uninstalled (the window now says where the saves stay): the tray goes. */

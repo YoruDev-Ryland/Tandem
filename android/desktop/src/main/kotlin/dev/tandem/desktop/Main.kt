@@ -18,6 +18,8 @@ import dev.tandem.desktop.install.Stale
 import dev.tandem.desktop.install.UiInstance
 import dev.tandem.desktop.install.registerInstallHandlers
 import dev.tandem.desktop.install.runCommand
+import dev.tandem.desktop.install.handsOverAfterSetup
+import dev.tandem.desktop.install.spawnDetached
 import dev.tandem.desktop.install.staleSide
 import dev.tandem.desktop.ipc.IPC_PROTOCOL
 import dev.tandem.desktop.ipc.IpcClient
@@ -230,6 +232,9 @@ private fun ui(trayOnly: Boolean) {
                 firstRun.finish(client.connected) { installer.install(choices.startAtLogin, choices.trayIcon, choices.menuEntry) }
             }
         },
+        // Setup ran from the download (often from a terminal): the installed copy takes over the window and tray, so
+        // closing that terminal or deleting the download leaves Tandem on screen.
+        onSetupDone = { if (handsOverAfterSetup(appImage, installer.installed)) relaunchRequests.update { it + 1 } },
     )
     // After acting on a mismatch (or being started by one), give the restart two minutes before acting again, so
     // two copies that both disagree with the service can't relaunch each other in a loop.
@@ -255,9 +260,8 @@ private fun ui(trayOnly: Boolean) {
         suspend fun relaunch() {
             instance?.close(); instance = null
             withContext(Dispatchers.IO) {
-                ProcessBuilder(listOf(installer.installed.path, "ui") + if (windowOpen) emptyList() else listOf("--tray"))
-                    .also { it.environment()["TANDEM_RELAUNCHED"] = "1" }
-                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                spawnDetached(listOf(installer.installed.path, "ui") + if (windowOpen) emptyList() else listOf("--tray"),
+                    env = mapOf("TANDEM_RELAUNCHED" to "1"))
             }
             exitApplication()
         }

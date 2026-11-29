@@ -371,9 +371,9 @@ fun runCommand(cmd: List<String>): Int = try {
     127
 }
 
-/** Starts [cmd] and leaves it running on its own (it outlives this process). */
-fun spawnDetached(cmd: List<String>) {
-    ProcessBuilder(cmd).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+/** Starts [cmd] and leaves it running on its own (it outlives this process and the terminal it was started from). */
+fun spawnDetached(cmd: List<String>, env: Map<String, String> = emptyMap()) {
+    ProcessBuilder(detachedCommand(cmd, hasSetsid)).also { it.environment().putAll(env) }.redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD).redirectInput(ProcessBuilder.Redirect.from(File("/dev/null"))).start()
 }
 
@@ -386,4 +386,16 @@ fun appImageVersion(file: File): String? = try {
     else runCatching { out.get(5, TimeUnit.SECONDS) }.getOrNull().orEmpty().lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.removePrefix("Tandem ")?.trim()?.takeIf { it.isNotEmpty() }
 } catch (e: IOException) {
     null
+}
+
+/** True when setup ran from a copy other than the installed one (a download): the installed copy takes over. */
+fun handsOverAfterSetup(running: File?, installed: File): Boolean =
+    running != null && runCatching { running.canonicalFile != installed.canonicalFile }.getOrDefault(running != installed)
+
+/** [cmd] started outside this process's session, so closing the terminal it was started from doesn't end it. */
+fun detachedCommand(cmd: List<String>, hasSetsid: Boolean): List<String> =
+    if (hasSetsid) listOf("setsid", "-f") + cmd else listOf("nohup") + cmd
+
+private val hasSetsid by lazy {
+    (System.getenv("PATH") ?: "/usr/bin:/bin").split(':').any { File(it, "setsid").canExecute() }
 }

@@ -115,9 +115,10 @@ class SetupTest {
         servePairing()
         val cmds = FakeCommands()
         val finished = CopyOnWriteArrayList<SetupChoices>()
+        val done = java.util.concurrent.atomic.AtomicInteger()
         rule.setContent {
             TandemTheme(true) {
-                SetupFlow(testEnv(onFinish = { finished += it }), cmds, currentSettings = { DesktopSettings() }, onCancel = null)
+                SetupFlow(testEnv(onFinish = { finished += it }, onSetupDone = { done.incrementAndGet() }), cmds, currentSettings = { DesktopSettings() }, onCancel = null)
             }
         }
         fields()[0].performTextInput(base())
@@ -141,6 +142,8 @@ class SetupTest {
         rule.waitUntil(5_000) { cmds.sent.size == 2 }
         assertEquals(IpcRequest.UpdateSettings(DesktopSettings(startAtLogin = true, trayIcon = false)), cmds.sent[0])
         assertEquals(IpcRequest.SetCredentials(base(), "secret", "Desktop", "dev1"), cmds.sent[1])
+        // Signed in: the window may now hand over to the installed copy.
+        rule.waitUntil(5_000) { done.get() == 1 }
     }
 
     @Test fun `found line names the version and the server`() {

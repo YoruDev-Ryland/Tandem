@@ -270,4 +270,15 @@ class LaunchTest {
             l.close()
         }
     }
+
+    @Test fun `setup run from a download hands over to the installed copy`() {
+        assertTrue(handsOverAfterSetup(download, installed))
+        assertFalse(handsOverAfterSetup(installed, installed))
+        assertFalse(handsOverAfterSetup(null, installed))     // a dev run: nothing installed to hand to
+    }
+
+    @Test fun `a detached start leaves the terminal's session`() {
+        assertEquals(listOf("setsid", "-f", "/x/Tandem.AppImage", "ui"), detachedCommand(listOf("/x/Tandem.AppImage", "ui"), hasSetsid = true))
+        assertEquals(listOf("nohup", "/x/Tandem.AppImage", "ui"), detachedCommand(listOf("/x/Tandem.AppImage", "ui"), hasSetsid = false))
+    }
 }

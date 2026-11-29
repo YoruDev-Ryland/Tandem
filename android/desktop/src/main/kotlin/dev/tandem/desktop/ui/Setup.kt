@@ -246,6 +246,7 @@ class SetupModel(
                     commands.send(IpcRequest.UpdateSettings(it.copy(startAtLogin = choices.startAtLogin, trayIcon = choices.trayIcon)))
                 }
                 commands.send(IpcRequest.SetCredentials(cr.url, cr.key, cr.deviceName, cr.deviceId))
+                env.onSetupDone()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IpcUnavailableException) {

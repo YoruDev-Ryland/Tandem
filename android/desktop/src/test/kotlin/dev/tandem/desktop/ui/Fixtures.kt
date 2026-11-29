@@ -56,11 +56,12 @@ fun testEnv(
     opener: UrlOpener = FakeOpener(),
     service: ServiceControl = FakeService(),
     onFinish: (SetupChoices) -> Unit = {},
+    onSetupDone: () -> Unit = {},
     detect: (String?) -> List<FoundEmulator> = { listOf(FoundEmulator("eden", "Eden", "/home/me/.local/share/eden", 12)) },
 ) = WindowEnv(
     opener = opener, service = service, picker = { null }, theme = FixedTheme(true),
     anonApi = { dev.tandem.app.api.ApiClient(it, null, platform = "linux") },
     keyedApi = { u, k -> dev.tandem.app.api.ApiClient(u, k, platform = "linux") },
     detect = detect, deviceName = "Desktop", clock = { Fx.now }, zone = Fx.zone, home = "/home/me",
-    onFinish = onFinish, onQuit = {}, serverName = { "Home server" },
+    onFinish = onFinish, onSetupDone = onSetupDone, onQuit = {}, serverName = { "Home server" },
 )
