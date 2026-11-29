@@ -45,6 +45,9 @@ sealed interface IpcMessage {
 
     /** [code]: `bad_request`, `too_large`, `not_supported`, `internal_error`. [message] is for people and never echoes a request. */
     @Serializable @SerialName("error") data class Error(val code: String, val message: String? = null) : IpcMessage
+
+    /** The answer to uninstall: Tandem is removed; [kept] are the folders left in place (state, backups). Additive. */
+    @Serializable @SerialName("uninstalled") data class Uninstalled(val kept: List<String>) : IpcMessage
 }
 
 internal fun encodeLine(m: IpcMessage): String = ipcJson.encodeToString(IpcMessage.serializer(), m) + "\n"

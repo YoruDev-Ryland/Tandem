@@ -1,0 +1,223 @@
+package dev.tandem.desktop.install
+
+import dev.tandem.desktop.service.DesktopPaths
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import javax.imageio.ImageIO
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+/** The installer against a temp $HOME and a fake systemctl: nothing here touches the real home or systemd. */
+class InstallerTest {
+    private lateinit var home: File
+    private lateinit var download: File
+    private val ran = mutableListOf<List<String>>()
+    private val spawned = mutableListOf<List<String>>()
+
+    @Before fun setUp() {
+        home = Files.createTempDirectory("tandem-home").toFile()
+        download = File(home, "Downloads/Tandem-x86_64.AppImage").apply { parentFile.mkdirs(); writeText("appimage v1") }
+    }
+
+    @After fun tearDown() { home.deleteRecursively() }
+
+    private fun paths() = DesktopPaths(
+        state = File(home, ".local/state/tandem"), data = File(home, ".local/share/tandem"),
+        runtime = File(home, "run/tandem"), home = home)
+
+    private fun installer(
+        appImage: File? = download,
+        systemctl: (List<String>) -> Int = { 0 },
+        versions: Map<String, String> = emptyMap(),
+    ) = Installer(home, appImage, run = { ran += it; if (it.firstOrNull() == "systemctl") systemctl(it) else 0 },
+        paths = paths(), spawn = { spawned += it }, versionOf = { f -> versions[f.readText()] }, env = emptyMap())
+
+    private val installed get() = File(home, ".local/share/tandem/Tandem.AppImage")
+    private val unit get() = File(home, ".config/systemd/user/tandem.service")
+    private val trayEntry get() = File(home, ".config/autostart/tandem-tray.desktop")
+    private val serviceEntry get() = File(home, ".config/autostart/tandem-service.desktop")
+    private val menuEntry get() = File(home, ".local/share/applications/tandem.desktop")
+    private val icon get() = File(home, ".local/share/icons/hicolor/256x256/apps/tandem.png")
+
+    @Test fun `install writes unit, desktop entries and icon`() {
+        installer().install(startAtLogin = true, tray = true, menuEntry = true)
+
+        assertEquals("appimage v1", installed.readText())
+        assertTrue(PosixFilePermission.OWNER_EXECUTE in Files.getPosixFilePermissions(installed.toPath()))
+        val u = unit.readText()
+        assertTrue(u, u.contains("ExecStart=${installed.path} service\n"))
+        assertTrue(u, u.contains("Restart=on-failure\n"))
+        assertTrue(u, u.contains("WantedBy=default.target\n"))
+        val tray = trayEntry.readText()
+        assertTrue(tray, tray.contains("Exec=${installed.path} ui --tray\n"))
+        val menu = menuEntry.readText()
+        for (line in listOf("[Desktop Entry]", "Type=Application", "Name=Tandem", "Comment=Sync emulator saves",
+            "Exec=${installed.path} ui", "Icon=tandem", "Categories=Utility;Game;", "Terminal=false")) {
+            assertTrue("$line in\n$menu", menu.lines().contains(line))
+        }
+        val png = ImageIO.read(icon)
+        assertEquals(256, png.width)
+        assertEquals(256, png.height)
+        assertFalse(serviceEntry.exists())
+        assertEquals(listOf(
+            listOf("systemctl", "--user", "daemon-reload"),
+            listOf("systemctl", "--user", "enable", "--now", "tandem"),
+        ), ran)
+        assertTrue(spawned.isEmpty())
+        // No leftovers from the atomic writes.
+        assertEquals(listOf("Tandem.AppImage"), installed.parentFile.list()!!.toList())
+    }
+
+    @Test fun `install without systemd uses an autostart entry`() {
+        installer(systemctl = { 127 }).install(startAtLogin = true, tray = true, menuEntry = true)
+
+        assertFalse(unit.exists())
+        val svc = serviceEntry.readText()
+        assertTrue(svc, svc.contains("Exec=${installed.path} service\n"))
+        assertTrue(trayEntry.exists())
+        // The service starts now, from the installed copy.
+        assertEquals(listOf(listOf(installed.path, "service")), spawned)
+    }
+
+    @Test fun `install is idempotent`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        val first = listOf(unit, trayEntry, menuEntry).map { it.readText() }
+        ran.clear()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+
+        assertEquals(first, listOf(unit, trayEntry, menuEntry).map { it.readText() })
+        assertEquals(listOf("tandem.service"), unit.parentFile.list()!!.toList())
+        assertEquals(listOf("tandem-tray.desktop"), trayEntry.parentFile.list()!!.toList())
+        assertEquals(listOf("tandem.desktop"), menuEntry.parentFile.list()!!.toList())
+        assertEquals(listOf("Tandem.AppImage"), installed.parentFile.list()!!.toList())
+        assertEquals(listOf(
+            listOf("systemctl", "--user", "daemon-reload"),
+            listOf("systemctl", "--user", "enable", "--now", "tandem"),
+        ), ran)
+    }
+
+    @Test fun `install from the installed copy itself keeps it`() {
+        installer().install(startAtLogin = true, tray = true, menuEntry = true)
+        installer(appImage = installed).install(startAtLogin = true, tray = false, menuEntry = true)
+        assertEquals("appimage v1", installed.readText())
+        assertFalse(trayEntry.exists())
+    }
+
+    @Test fun `install with nothing at login starts the service without enabling it`() {
+        installer().install(startAtLogin = false, tray = false, menuEntry = false)
+
+        assertTrue(unit.exists())
+        assertFalse(trayEntry.exists())
+        assertFalse(menuEntry.exists())
+        assertEquals(listOf(
+            listOf("systemctl", "--user", "daemon-reload"),
+            listOf("systemctl", "--user", "disable", "tandem"),
+            listOf("systemctl", "--user", "start", "tandem"),
+        ), ran)
+    }
+
+    @Test fun `startAtLogin off disables the unit, on enables it`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        ran.clear()
+        i.setStartAtLogin(false)
+        i.setStartAtLogin(true)
+        assertEquals(listOf(listOf("systemctl", "--user", "disable", "tandem"), listOf("systemctl", "--user", "enable", "tandem")), ran)
+        assertTrue(unit.exists())
+    }
+
+    @Test fun `startAtLogin without systemd adds and removes the service entry`() {
+        val i = installer(systemctl = { 1 })
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        i.setStartAtLogin(false)
+        assertFalse(serviceEntry.exists())
+        i.setStartAtLogin(true)
+        assertTrue(serviceEntry.exists())
+    }
+
+    @Test fun `tray off removes the autostart entry`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        i.setTrayAutostart(false)
+        assertFalse(trayEntry.exists())
+        i.setTrayAutostart(true)
+        assertTrue(trayEntry.readText().contains("ui --tray"))
+    }
+
+    @Test fun `settings do nothing while Tandem isn't installed`() {
+        val i = installer()
+        i.setStartAtLogin(true)
+        i.setTrayAutostart(true)
+        assertTrue(ran.isEmpty())
+        assertFalse(trayEntry.exists())
+    }
+
+    @Test fun `uninstall keeps state and backups`() {
+        val p = paths()
+        File(p.state, "state.json").apply { parentFile.mkdirs(); writeText("{}") }
+        File(p.data, "backups/eden/save.bin").apply { parentFile.mkdirs(); writeText("old save") }
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        ran.clear()
+
+        val kept = i.uninstall()
+
+        assertEquals(listOf(p.state, File(p.data, "backups")), kept)
+        for (f in listOf(installed, unit, trayEntry, serviceEntry, menuEntry, icon)) assertFalse("$f is gone", f.exists())
+        assertEquals("{}", File(p.state, "state.json").readText())
+        assertEquals("old save", File(p.data, "backups/eden/save.bin").readText())
+        assertEquals(listOf(
+            listOf("systemctl", "--user", "disable", "--now", "tandem"),
+            listOf("systemctl", "--user", "daemon-reload"),
+        ), ran)
+        assertNull(i.installedVersion())
+    }
+
+    @Test fun `uninstall from the service itself leaves stopping for later`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        ran.clear()
+        i.uninstall(stopNow = false)
+        assertEquals(listOf(listOf("systemctl", "--user", "disable", "tandem"), listOf("systemctl", "--user", "daemon-reload")), ran)
+    }
+
+    @Test fun `upgrade replaces the installed copy and keeps the entries`() {
+        val i = installer(versions = mapOf("appimage v1" to "0.1.0", "appimage v2" to "0.2.0"))
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        assertEquals("0.1.0", i.installedVersion())
+        val newer = File(home, "Downloads/new.AppImage").apply { writeText("appimage v2") }
+        ran.clear()
+
+        i.upgradeFrom(newer)
+
+        assertEquals("0.2.0", i.installedVersion())
+        assertTrue(trayEntry.exists() && menuEntry.exists() && unit.exists())
+        assertEquals(listOf(listOf("systemctl", "--user", "daemon-reload")), ran)
+        assertEquals(listOf("Tandem.AppImage"), installed.parentFile.list()!!.toList())
+    }
+
+    @Test fun `paths with spaces are quoted`() {
+        val odd = File(home, "my home")
+        val i = Installer(odd, download, run = { ran += it; 0 }, spawn = {}, versionOf = { null }, env = emptyMap())
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        val inst = File(odd, ".local/share/tandem/Tandem.AppImage").path
+        assertTrue(File(odd, ".config/systemd/user/tandem.service").readText().contains("ExecStart=\"$inst\" service\n"))
+        assertTrue(File(odd, ".local/share/applications/tandem.desktop").readText().contains("Exec=\"$inst\" ui\n"))
+    }
+
+    @Test fun `the update repo override reaches the unit`() {
+        val i = Installer(home, download, run = { 0 }, paths = paths(), spawn = {}, versionOf = { null },
+            env = mapOf("TANDEM_UPDATE_REPO" to "someone/fork", "TANDEM_SECRET" to "x"))
+        i.install(startAtLogin = true, tray = false, menuEntry = false)
+        val u = unit.readText()
+        assertTrue(u, u.contains("Environment=TANDEM_UPDATE_REPO=someone/fork\n"))
+        assertFalse(u, u.contains("SECRET"))
+    }
+}

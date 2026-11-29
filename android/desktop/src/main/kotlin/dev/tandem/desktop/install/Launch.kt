@@ -1,0 +1,151 @@
+package dev.tandem.desktop.install
+
+import dev.tandem.app.update.ReleaseTag
+import dev.tandem.desktop.ipc.prepareSocketDir
+import java.io.File
+import java.io.IOException
+import java.net.StandardProtocolFamily
+import java.net.UnixDomainSocketAddress
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
+import java.nio.channels.ServerSocketChannel
+import java.nio.channels.SocketChannel
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+
+/** What `tandem ui` does about the AppImage it was started from. */
+sealed interface Launch {
+    /** Carry on in this process. */
+    data object RunHere : Launch
+    /** A newer download: ask "Update the installed Tandem to [version]?". */
+    data class OfferUpgrade(val version: String) : Launch
+    /** The same or an older download: start the installed copy's window and exit. */
+    data object OpenInstalled : Launch
+}
+
+/**
+ * [appImage] is `$APPIMAGE` (null when not run from one), [installed] the installed copy. A copy that can't say its
+ * version counts as older (it is offered the download, which repairs it); a version that isn't a release ("dev")
+ * is never newer than one that is.
+ */
+fun launchDecision(appImage: File?, installed: File, installedVersion: () -> String?, myVersion: String): Launch {
+    if (appImage == null || !installed.isFile) return Launch.RunHere
+    if (runCatching { Files.isSameFile(appImage.toPath(), installed.toPath()) }.getOrDefault(false)) return Launch.RunHere
+    val theirs = installedVersion() ?: return Launch.OfferUpgrade(myVersion)
+    val mine = ReleaseTag.versionCode("v$myVersion") ?: return Launch.OpenInstalled
+    val other = ReleaseTag.versionCode("v$theirs") ?: return Launch.OfferUpgrade(myVersion)
+    return if (mine > other) Launch.OfferUpgrade(myVersion) else Launch.OpenInstalled
+}
+
+/** Which end of a protocol mismatch is out of date. */
+enum class Stale { Ui, Service }
+
+/** The side with the lower protocol is the stale one; null when they agree. */
+fun staleSide(serverProtocol: Int, mine: Int): Stale? = when {
+    serverProtocol > mine -> Stale.Ui
+    serverProtocol < mine -> Stale.Service
+    else -> null
+}
+
+/**
+ * An exclusive lock on [file] for the life of this process (or until [close]); the file holds the holder's pid.
+ * The file itself stays: removing a lock file races with the next taker.
+ */
+class ProcessLock private constructor(private val channel: FileChannel, private val lock: FileLock) : AutoCloseable {
+    override fun close() {
+        runCatching { lock.release() }
+        runCatching { channel.close() }
+    }
+
+    companion object {
+        /** The lock, or null when another process (or this one) holds it. */
+        fun tryAcquire(file: File): ProcessLock? {
+            // A new folder is made 0700: the locks live beside the sockets.
+            file.absoluteFile.parentFile?.takeIf { !it.exists() }?.let { prepareSocketDir(it.toPath()) }
+            val ch = FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)
+            val lock = try {
+                ch.tryLock()
+            } catch (e: OverlappingFileLockException) {
+                null
+            } catch (e: IOException) {
+                null
+            }
+            if (lock == null) { ch.close(); return null }
+            ch.truncate(0)
+            ch.write(ByteBuffer.wrap("${ProcessHandle.current().pid()}\n".toByteArray()), 0)
+            ch.force(false)
+            return ProcessLock(ch, lock)
+        }
+
+        /** The pid of whoever holds [file]'s lock now; null when nobody does. */
+        fun holder(file: File): Long? {
+            if (!file.isFile) return null
+            val free = tryAcquire(file)
+            if (free != null) { free.close(); return null }
+            return runCatching { file.readText().trim().toLong() }.getOrNull()
+        }
+    }
+}
+
+/**
+ * One UI per user: the first `tandem ui` holds `ui.lock` in [dir] and listens on `window.sock`; a later one asks it
+ * to show its window ([askToShow]) and exits.
+ */
+class UiInstance private constructor(
+    private val lock: ProcessLock,
+    private val server: ServerSocketChannel,
+    private val socket: File,
+) : AutoCloseable {
+    override fun close() {
+        runCatching { server.close() }
+        runCatching { Files.deleteIfExists(socket.toPath()) }
+        lock.close()
+    }
+
+    companion object {
+        private const val SHOW = "show"
+
+        /** This process is the UI, and [onShow] (on a background thread) hears later starts; null when another UI runs. */
+        fun claim(dir: File, onShow: () -> Unit): UiInstance? {
+            prepareSocketDir(dir.toPath())
+            val lock = ProcessLock.tryAcquire(File(dir, "ui.lock")) ?: return null
+            val socket = File(dir, "window.sock")
+            val server = try {
+                // Holding the lock, any socket file is a dead UI's.
+                Files.deleteIfExists(socket.toPath())
+                ServerSocketChannel.open(StandardProtocolFamily.UNIX).also { it.bind(UnixDomainSocketAddress.of(socket.toPath())) }
+            } catch (e: IOException) {
+                lock.close()
+                throw e
+            }
+            Thread({
+                while (true) {
+                    val ch = try { server.accept() } catch (e: IOException) { break }
+                    try {
+                        ch.use {
+                            val buf = ByteBuffer.allocate(64)
+                            while (buf.hasRemaining() && it.read(buf) > 0) if (buf.array().take(buf.position()).contains('\n'.code.toByte())) break
+                            if (String(buf.array(), 0, buf.position()).trim() == SHOW) onShow()
+                        }
+                    } catch (e: Exception) {
+                        // a client that went away; keep listening
+                    }
+                }
+            }, "tandem-window-requests").apply { isDaemon = true }.start()
+            return UiInstance(lock, server, socket)
+        }
+
+        /** Asks the running UI to show its window; false when none answers. */
+        fun askToShow(dir: File): Boolean = try {
+            SocketChannel.open(StandardProtocolFamily.UNIX).use {
+                it.connect(UnixDomainSocketAddress.of(File(dir, "window.sock").toPath()))
+                it.write(ByteBuffer.wrap("$SHOW\n".toByteArray()))
+            }
+            true
+        } catch (e: IOException) {
+            false
+        }
+    }
+}

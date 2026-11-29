@@ -7,6 +7,10 @@ import java.net.UnixDomainSocketAddress
 import java.nio.channels.SocketChannel
 import java.nio.file.Path
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -35,6 +39,9 @@ class IpcClient(
     private val connectedFlow = MutableStateFlow(false)
     private val protocolFlow = MutableStateFlow<Int?>(null)
     @Volatile private var outbound: Channel<String>? = null
+    /** The answer the current [call] waits for; completed with null when the connection closes. */
+    @Volatile private var pending: CompletableDeferred<IpcMessage?>? = null
+    private val calls = Mutex()
 
     /** The latest state the service sent; kept after a disconnect, null before the first. */
     val state: StateFlow<ServiceState?> get() = stateFlow
@@ -53,6 +60,22 @@ class IpcClient(
             throw e
         } catch (e: Exception) {
             throw IpcUnavailableException("The connection closed")
+        }
+    }
+
+    /**
+     * Sends [req] and returns the service's answer: the next message that isn't a state, or null when none comes in
+     * [timeoutMillis] (or the connection closes first). Calls take turns, so an answer goes to the call that asked.
+     * Throws [IpcUnavailableException] like [send].
+     */
+    suspend fun call(req: IpcRequest, timeoutMillis: Long = 30_000): IpcMessage? = calls.withLock {
+        val answer = CompletableDeferred<IpcMessage?>()
+        pending = answer
+        try {
+            send(req)
+            withTimeoutOrNull(timeoutMillis) { answer.await() }
+        } finally {
+            pending = null
         }
     }
 
@@ -115,8 +138,9 @@ class IpcClient(
                         if (!compatible) continue
                         when (msg) {
                             is IpcMessage.State -> stateFlow.value = msg.state
-                            is IpcMessage.Error -> log("ipc: the service answered ${msg.code}")
+                            is IpcMessage.Error -> { log("ipc: the service answered ${msg.code}"); pending?.complete(msg) }
                             is IpcMessage.Hello -> {}
+                            else -> pending?.complete(msg)
                         }
                     }
                 } catch (e: IOException) {
@@ -128,6 +152,7 @@ class IpcClient(
             // reconnect, or shutting down (the caller's cancellation resurfaces at the next suspension)
         } finally {
             outbound = null
+            pending?.complete(null)
             connectedFlow.value = false
             protocolFlow.value = null
             out.close()

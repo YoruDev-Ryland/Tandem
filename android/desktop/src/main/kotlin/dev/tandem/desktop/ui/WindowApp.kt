@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -24,6 +25,7 @@ import dev.tandem.app.modules.eden.EdenModule
 import dev.tandem.desktop.fs.LinuxFs
 import dev.tandem.desktop.ipc.IPC_PROTOCOL
 import dev.tandem.desktop.ipc.IpcClient
+import dev.tandem.desktop.ipc.IpcMessage
 import dev.tandem.desktop.ipc.IpcRequest
 import dev.tandem.desktop.ipc.IpcUnavailableException
 import dev.tandem.desktop.service.DesktopPaths
@@ -52,7 +54,12 @@ fun interface ServiceControl { fun start(): String? }
 fun interface FolderPicker { fun pick(initial: String?): String? }
 
 /** Sends a request to the service; throws [IpcUnavailableException] when it can't. */
-fun interface Commands { suspend fun send(r: IpcRequest) }
+fun interface Commands {
+    suspend fun send(r: IpcRequest)
+
+    /** Sends [r] and returns the service's answer, null when none came. The default only sends. */
+    suspend fun call(r: IpcRequest): IpcMessage? { send(r); return null }
+}
 
 /** `xdg-open`, for http(s) addresses only; the process starts on Dispatchers.IO, never on the caller's thread. */
 class XdgOpen(private val log: (String) -> Unit = {}) : UrlOpener {
@@ -136,8 +143,10 @@ data class WindowEnv(
     val home: String = System.getProperty("user.home").orEmpty(),
     /** Setup's Finish: install the autostart, tray and menu entries (Task 11). May block; runs off the UI thread. */
     val onFinish: (SetupChoices) -> Unit = {},
-    /** Setup step 1's Quit. */
+    /** Setup step 1's Quit, and Close after an uninstall. */
     val onQuit: () -> Unit = {},
+    /** Tandem was uninstalled (the window now says where the saves stay): the tray goes. */
+    val onUninstalled: () -> Unit = {},
     /** The server's name for the meta line and Settings (server-info); null when it can't be asked. */
     val serverName: suspend (url: String) -> String? = { u -> anonApi(u).serverInfo().name },
 )
@@ -161,6 +170,8 @@ fun WindowContent(
     var screen by remember { mutableStateOf(Screen.Sheet) }
     var pairAgain by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    var removed by remember { mutableStateOf<String?>(null) }
+    var checkNote by remember { mutableStateOf<String?>(null) }
     val url = state?.serverUrl
     val serverName by produceState<String?>(null, url) {
         value = if (url == null) null else withContext(Dispatchers.IO) { runCatching { env.serverName(url) }.getOrNull() }
@@ -180,10 +191,45 @@ fun WindowContent(
             }
         }
     }
+    val uninstall: () -> Unit = {
+        scope.launch {
+            problem = try {
+                when (val r = commands.call(IpcRequest.Uninstall)) {
+                    is IpcMessage.Uninstalled -> {
+                        removed = removedText(r.kept, env.home)
+                        env.onUninstalled()
+                        null
+                    }
+                    is IpcMessage.Error -> "Couldn't uninstall: ${r.message ?: r.code}"
+                    else -> "Couldn't uninstall: the service didn't answer"
+                }
+            } catch (e: IpcUnavailableException) {
+                "Tandem isn't syncing, so that wasn't done. Start syncing first."
+            }
+        }
+    }
+    val checkUpdate: () -> Unit = {
+        checkNote = null
+        scope.launch {
+            checkNote = try {
+                when (val r = commands.call(IpcRequest.CheckUpdate)) {
+                    is IpcMessage.Error -> "Couldn't check: ${r.message ?: r.code}"
+                    null -> "Couldn't check: the service didn't answer"
+                    else -> null
+                }
+            } catch (e: IpcUnavailableException) {
+                "Couldn't check: Tandem isn't syncing"
+            }
+        }
+    }
     val connected = link == Link.Connected && state != null
     // Setup keeps its first lambda; it must read the settings of the latest state, not the first one's.
     val latest by rememberUpdatedState(state)
     when {
+        removed != null -> {
+            SideEffect { onTitle("Tandem") }
+            RemovedPage(removed!!, onClose = env.onQuit)
+        }
         connected && ((!state!!.signedIn && !state.revoked) || pairAgain) -> {
             SideEffect { onTitle("Tandem") }
             SetupFlow(env, commands, currentSettings = { latest?.settings },
@@ -191,7 +237,8 @@ fun WindowContent(
         }
         connected && screen == Screen.Settings && state!!.signedIn -> {
             SideEffect { onTitle("Tandem · Settings") }
-            SettingsPage(state, serverName, env, run, onBack = { screen = Screen.Sheet }, problem = problem)
+            SettingsPage(state, serverName, env, run, onBack = { screen = Screen.Sheet }, problem = problem,
+                onCheck = checkUpdate, checkNote = checkNote, onUninstall = uninstall)
         }
         else -> {
             SideEffect { onTitle("Tandem") }
@@ -216,6 +263,31 @@ fun rememberSystemDark(theme: SystemTheme): State<Boolean> {
     return dark
 }
 
+/** "Removed. Your saves and settings are in ~/.local/state/tandem and ~/.local/share/tandem/backups." */
+internal fun removedText(kept: List<String>, home: String): String {
+    val where = kept.map { tilde(it, home) }
+    val list = when (where.size) {
+        0 -> "place"
+        1 -> where[0]
+        else -> where.dropLast(1).joinToString(", ") + " and " + where.last()
+    }
+    return if (where.isEmpty()) "Removed. Your saves and settings stay in place." else "Removed. Your saves and settings are in $list."
+}
+
+/** After an uninstall: where the saves stay, and Close. */
+@Composable
+private fun RemovedPage(text: String, onClose: () -> Unit) {
+    val c = LocalTandem.current
+    val close = remember { androidx.compose.ui.focus.FocusRequester() }
+    Page(onBack = onClose, initialFocus = close, bar = {
+        BarSpace()
+        BarItem("Close", onClose, primary = true, focus = close)
+    }) {
+        T("Tandem is uninstalled", TandemType.title, c.ink, androidx.compose.ui.Modifier.padding(horizontal = RowInset))
+        Line(text, TandemType.body, c.ink2, top = 10.dp)
+    }
+}
+
 /** The window's link from the client's flows. */
 fun linkOf(connected: Boolean, serverProtocol: Int?): Link = when {
     connected -> Link.Connected
@@ -228,15 +300,22 @@ fun linkOf(connected: Boolean, serverProtocol: Int?): Link = when {
  * theme follows [WindowEnv.theme] (the XDG portal), live.
  */
 @Composable
-fun TandemWindow(client: IpcClient, env: WindowEnv, onCloseRequest: () -> Unit, visible: Boolean = true) {
+fun TandemWindow(client: IpcClient, env: WindowEnv, onCloseRequest: () -> Unit, visible: Boolean = true, toFront: Int = 0) {
     val state by client.state.collectAsState()
     val connected by client.connected.collectAsState()
     val protocol by client.serverProtocol.collectAsState()
     val dark by rememberSystemDark(env.theme)
     var title by remember { mutableStateOf("Tandem") }
-    val commands = remember(client) { Commands { client.send(it) } }
+    val commands = remember(client) {
+        object : Commands {
+            override suspend fun send(r: IpcRequest) = client.send(r)
+            override suspend fun call(r: IpcRequest): IpcMessage? = client.call(r)
+        }
+    }
     Window(onCloseRequest = onCloseRequest, visible = visible, title = title,
         state = rememberWindowState(width = 640.dp, height = 720.dp)) {
+        // A second `tandem ui` or the tray asked for the window: bring it up.
+        LaunchedEffect(toFront) { if (toFront > 0) { window.toFront(); window.requestFocus() } }
         TandemTheme(dark) {
             WindowContent(state, linkOf(connected, protocol), env, commands, onTitle = { title = it })
         }
