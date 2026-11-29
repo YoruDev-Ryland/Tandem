@@ -172,6 +172,7 @@ fun WindowContent(
     var problem by remember { mutableStateOf<String?>(null) }
     var removed by remember { mutableStateOf<String?>(null) }
     var checkNote by remember { mutableStateOf<String?>(null) }
+    var checkFault by remember { mutableStateOf(true) }
     val url = state?.serverUrl
     val serverName by produceState<String?>(null, url) {
         value = if (url == null) null else withContext(Dispatchers.IO) { runCatching { env.serverName(url) }.getOrNull() }
@@ -181,6 +182,8 @@ fun WindowContent(
         if (state?.signedIn != true) screen = Screen.Sheet
     }
     LaunchedEffect(state) { problem = null }
+    // The updater says more on its own (downloading, installing, why it failed): that replaces Check now's answer.
+    LaunchedEffect(state?.update) { checkNote = null }
     val run: (IpcRequest) -> Unit = { r ->
         scope.launch {
             try {
@@ -211,8 +214,10 @@ fun WindowContent(
     val checkUpdate: () -> Unit = {
         checkNote = null
         scope.launch {
+            checkFault = true
             checkNote = try {
                 when (val r = commands.call(IpcRequest.CheckUpdate)) {
+                    is IpcMessage.UpdateCheck -> { checkFault = r.failed; r.text }
                     is IpcMessage.Error -> "Couldn't check: ${r.message ?: r.code}"
                     null -> "Couldn't check: the service didn't answer"
                     else -> null
@@ -238,7 +243,7 @@ fun WindowContent(
         connected && screen == Screen.Settings && state!!.signedIn -> {
             SideEffect { onTitle("Tandem · Settings") }
             SettingsPage(state, serverName, env, run, onBack = { screen = Screen.Sheet }, problem = problem,
-                onCheck = checkUpdate, checkNote = checkNote, onUninstall = uninstall)
+                onCheck = checkUpdate, checkNote = checkNote, checkFault = checkFault, onUninstall = uninstall)
         }
         else -> {
             SideEffect { onTitle("Tandem") }

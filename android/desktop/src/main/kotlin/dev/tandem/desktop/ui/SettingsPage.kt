@@ -34,6 +34,8 @@ fun SettingsPage(
     onCheck: () -> Unit = { run(IpcRequest.CheckUpdate) },
     /** What the last Check now came back with, when it wasn't an update (e.g. "Couldn't check: …"). */
     checkNote: String? = null,
+    /** Whether [checkNote] says something went wrong (red) or is just the answer ("Up to date (0.2.0)"). */
+    checkFault: Boolean = true,
     /** Uninstall now (after the row's confirm). */
     onUninstall: () -> Unit = { run(IpcRequest.Uninstall) },
 ) {
@@ -109,13 +111,16 @@ fun SettingsPage(
         SectionHead("About")
         ItemRow({ checked = true; onCheck() }) { ink ->
             T("Version ${state.appVersion}", TandemType.rowPrimary, ink.ink, Modifier.weight(1f).alignByBaseline())
+            val update = state.update
             val note = when {
                 checkNote != null -> checkNote
+                update != null -> update.text
                 checked -> "Checking for an update"
                 s.autoUpdate -> "Updates install by themselves"
                 else -> "Updates are off"
             }
-            T(note, TandemType.body, if (checkNote != null) ink.fault else ink.ink2, Modifier.alignByBaseline())
+            val fault = if (checkNote != null) checkFault else update?.failed == true
+            T(note, TandemType.body, if (fault) ink.fault else ink.ink2, Modifier.alignByBaseline())
             T("Check now", TandemType.action, ink.ink, Modifier.alignByBaseline())
         }
         ItemRow({ if (confirmUninstall) { confirmUninstall = false; onUninstall() } else confirmUninstall = true }) { ink ->

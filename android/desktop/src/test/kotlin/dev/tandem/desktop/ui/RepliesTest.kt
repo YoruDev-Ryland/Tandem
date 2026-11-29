@@ -56,6 +56,23 @@ class RepliesTest {
         rule.waitUntil(5_000) { rule.onAllNodesWithTextCount("Couldn't check: not available yet") == 1 }
     }
 
+    @Test fun `check now shows the service's answer`() {
+        openSettings(Answering { IpcMessage.UpdateCheck("Up to date (0.2.0)") })
+        rule.onNodeWithText("Check now").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTextCount("Up to date (0.2.0)") == 1 }
+    }
+
+    @Test fun `the updater's own note shows on the version row`() {
+        rule.setContent {
+            TandemTheme(true) {
+                WindowContent(Fx.synced().copy(update = dev.tandem.desktop.service.UpdateNote("0.2.1 wasn't installed: its signature doesn't match", failed = true)),
+                    Link.Connected, testEnv(), Answering { null })
+            }
+        }
+        rule.onNodeWithText("Settings").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodesWithTextCount("0.2.1 wasn't installed: its signature doesn't match") == 1 }
+    }
+
     @Test fun `check now with no answer says so`() {
         openSettings(Answering { null })
         rule.onNodeWithText("Check now").performClick()

@@ -29,7 +29,7 @@ sealed interface IpcRequest {
     @Serializable @SerialName("signOut") data object SignOut : IpcRequest
     @Serializable @SerialName("updateSettings") data class UpdateSettings(val settings: DesktopSettings) : IpcRequest
 
-    /** In the protocol, answered `not_supported` until a handler is registered on the server. */
+    /** Settings' Check now: answered with an [IpcMessage.UpdateCheck] (`not_supported` where no updater runs). */
     @Serializable @SerialName("checkUpdate") data object CheckUpdate : IpcRequest
     @Serializable @SerialName("uninstall") data object Uninstall : IpcRequest
     /** Exit (no reply): an upgrade without systemd restarts the service this way. Additive. */
@@ -50,6 +50,12 @@ sealed interface IpcMessage {
 
     /** The answer to uninstall: Tandem is removed; [kept] are the folders left in place (state, backups). Additive. */
     @Serializable @SerialName("uninstalled") data class Uninstalled(val kept: List<String>) : IpcMessage
+
+    /**
+     * The answer to checkUpdate, in words for the version row: "Up to date (0.2.0)", "Updating to 0.2.1…",
+     * "Couldn't check: …" ([failed]). Additive.
+     */
+    @Serializable @SerialName("updateCheck") data class UpdateCheck(val text: String, val failed: Boolean = false) : IpcMessage
 }
 
 internal fun encodeLine(m: IpcMessage): String = ipcJson.encodeToString(IpcMessage.serializer(), m) + "\n"

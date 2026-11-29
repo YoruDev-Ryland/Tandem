@@ -20,7 +20,13 @@ data class ServiceState(
     val emulators: List<EmulatorRow>,
     val settings: DesktopSettings,
     val appVersion: String,
+    /** What the updater has to say on Settings' version row; null when nothing. Additive. */
+    val update: UpdateNote? = null,
 )
+
+/** "Downloading 0.2.1…", "0.2.1 installs once sync is idle (…)", "0.2.1 wasn't installed: …" ([failed]). */
+@Serializable
+data class UpdateNote(val text: String, val failed: Boolean = false)
 
 /** A conflict this PC is part of: [kind] "conflict" or "firstSync"; [webPath] is the web UI page that settles it. */
 @Serializable

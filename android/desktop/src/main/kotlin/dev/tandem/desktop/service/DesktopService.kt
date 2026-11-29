@@ -18,6 +18,8 @@ import dev.tandem.app.service.SessionFlows
 import dev.tandem.app.service.SessionHost
 import dev.tandem.app.service.SyncActivity
 import dev.tandem.app.service.SyncSession
+import dev.tandem.app.service.SyncWork
+import dev.tandem.app.update.CheckSchedule
 import dev.tandem.app.sync.DeliveryApplierOptions
 import dev.tandem.app.sync.ReceivedDelivery
 import dev.tandem.app.sync.UploadedItem
@@ -25,9 +27,11 @@ import dev.tandem.app.sync.StateStore
 import dev.tandem.app.sync.WaitingDelivery
 import dev.tandem.desktop.fs.RecursiveWatcher
 import dev.tandem.desktop.tandemVersion
+import dev.tandem.desktop.update.DesktopUpdater
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
@@ -36,8 +40,12 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.Serializable
 
 /**
@@ -65,6 +73,9 @@ class DesktopService(
     private val log: (String) -> Unit = { println(it) },
     private val appVersion: String = tandemVersion(),
     private val restartDelayMillis: Long = 5_000L,
+    /** The self-update (null in a dev run or before Tandem is installed): checked and installed from here. */
+    private val updater: DesktopUpdater? = null,
+    private val installPollMillis: Long = 30_000L,
 ) {
     @Serializable private data class Account(val deviceName: String? = null)
 
@@ -101,6 +112,9 @@ class DesktopService(
     /** The user signed out here: no "isn't signed in" notice for that. */
     @Volatile private var userSignedOut = false
     private lateinit var rescans: RescanSlot
+    private lateinit var scope: CoroutineScope
+    /** Held while a session runs: an update installs outside a session only when it can take this. */
+    private val syncLock = Mutex()
 
     /** Delivery id -> when it was first seen waiting. */
     private val waitingSince = ConcurrentHashMap<String, Long>()
@@ -112,7 +126,9 @@ class DesktopService(
     /** Runs the service until cancelled. Never returns normally. */
     suspend fun run(): Nothing = coroutineScope {
         rescans = RescanSlot(this)
+        scope = this
         log("service started (Tandem $appVersion)")
+        updater?.let { u -> launch { updates(u) } }
         launch { flows.waiting.collect(::onWaiting) }
         launch { flows.running.collect { publish() } }
         launch { flows.deliveryNudges.collect { askNeedsYou() } }
@@ -245,6 +261,15 @@ class DesktopService(
     }
 
     private suspend fun runSession(url: String, key: String): Nothing {
+        syncLock.lock()
+        try {
+            runLockedSession(url, key)
+        } finally {
+            syncLock.unlock()
+        }
+    }
+
+    private suspend fun runLockedSession(url: String, key: String): Nothing {
         val host = Host(key)
         val sess = SyncSession(
             host, store, registry, url, key,
@@ -292,6 +317,38 @@ class DesktopService(
             policy.revoked()
         }
         reload()
+    }
+
+    // ---- updates ----
+
+    /**
+     * Checks for an update when one is due (every [CheckSchedule.POLL_MS]; a session start checks too), and installs
+     * a ready one once sync is idle: through the live session's queue (its [Host.installUpdateIfIdle]), or at once
+     * while no session runs (paused, signed out: nothing syncs). A newly ready update is looked at at once.
+     */
+    private suspend fun updates(u: DesktopUpdater): Unit = coroutineScope {
+        launch { u.note.collect { publish() } }
+        launch {
+            while (true) {
+                u.check()
+                delay(CheckSchedule.POLL_MS)
+            }
+        }
+        val ticks = flow { while (true) { emit(Unit); delay(installPollMillis) } }
+        merge(ticks, u.installNudges.map { }).collect {
+            if (!u.wantsInstall()) return@collect
+            val s = session
+            when {
+                s?.isLive == true -> s.offer(SyncWork.InstallUpdate)
+                s == null && syncLock.tryLock() -> try {
+                    log("installing the update: no sync session is running")
+                    u.install()
+                } finally {
+                    syncLock.unlock()
+                }
+                else -> {}   // a session is starting: its queue takes it once it runs
+            }
+        }
     }
 
     // ---- what the session publishes ----
@@ -387,6 +444,7 @@ class DesktopService(
             },
             settings = settings,
             appVersion = appVersion,
+            update = updater?.note?.value,
         )
     }
 
@@ -429,8 +487,11 @@ class DesktopService(
             lastContact = clock()
         }
         override fun onRevoked(key: String) = this@DesktopService.onRevoked(key)
-        override fun sessionStarted() = askNeedsYou()
-        override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) {}   // the desktop updater is separate
+        override fun sessionStarted() {
+            askNeedsYou()
+            updater?.let { u -> scope.launch { u.check(sessionStart = true) } }
+        }
+        override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) { updater?.installIfIdle(activity) }
         override fun versionOf(pkg: String): String? = null   // Eden's version isn't known from its files
         override val rescans: RescanSlot get() = this@DesktopService.rescans
         override fun uploaded(item: UploadedItem) = onUploaded(item)

@@ -89,4 +89,18 @@ class ReleaseJsonTest {
         assertNull(parseSha256("9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a0899")) // 66
         assertNull(parseSha256("zf86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"))
     }
+
+    @Test fun otherAssetNamesCanBeAskedForAndEveryUsableAssetIsKept() {
+        val r = parseRelease(releaseJson(assets = """
+            {"name": "Tandem-x86_64.AppImage", "size": 10, "browser_download_url": "https://x/Tandem-x86_64.AppImage"},
+            {"name": "Tandem-x86_64.AppImage.sha256", "size": 90, "browser_download_url": "https://x/Tandem-x86_64.AppImage.sha256"},
+            {"name": "Tandem-x86_64.AppImage.sig", "size": 64, "browser_download_url": "https://x/Tandem-x86_64.AppImage.sig"},
+            {"name": "plain.sig", "size": 64, "browser_download_url": "http://x/plain.sig"}
+        """), asset = "Tandem-x86_64.AppImage", checksum = "Tandem-x86_64.AppImage.sha256")
+        val ok = (r as ReleaseParse.Ok).release
+        assertEquals("https://x/Tandem-x86_64.AppImage", ok.apk.url)
+        assertEquals("https://x/Tandem-x86_64.AppImage.sha256", ok.sha256.url)
+        assertEquals(listOf("Tandem-x86_64.AppImage", "Tandem-x86_64.AppImage.sha256", "Tandem-x86_64.AppImage.sig"), ok.assets.map { it.name })
+        assertEquals(ReleaseParse.Invalid("the release has no Tandem-x86_64.AppImage"), parseRelease(releaseJson(), asset = "Tandem-x86_64.AppImage"))
+    }
 }

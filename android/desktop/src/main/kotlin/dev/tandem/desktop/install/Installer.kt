@@ -74,9 +74,13 @@ class Installer(
         return startService(startAtLogin)
     }
 
-    /** Replaces the installed copy with [newer] in one step (a running copy keeps its old file) and refreshes what exists. */
-    fun upgradeFrom(newer: File) {
-        copyIn(newer)
+    /**
+     * Replaces the installed copy with [newer] in one step (a running copy keeps its old file) and refreshes what
+     * exists. [move]: [newer] is already in the installed copy's folder (the updater's checked download), so it is
+     * renamed into place rather than copied.
+     */
+    fun upgradeFrom(newer: File, move: Boolean = false) {
+        if (move) moveIn(newer) else copyIn(newer)
         writeAtomic(icon, appIconPng())
         if (menuEntry.exists()) writeAtomic(menuEntry, desktopEntry("ui").toByteArray())
         if (trayEntry.exists()) writeAtomic(trayEntry, desktopEntry("ui --tray", autostart = true).toByteArray())
@@ -110,6 +114,18 @@ class Installer(
         }
         if (isInstalled()) spawn(listOf(installed.path, "service"))
         return true
+    }
+
+    /**
+     * The service restarting itself on the installed copy, after an update. With the unit: systemd's restart, queued
+     * without waiting for it (`--no-block`; systemd stops this process as part of it). Without: a small shell that
+     * waits for this process to exit, then starts the installed service. The caller exits next either way.
+     */
+    fun restartSelf() {
+        if (unit.exists() && systemctl("--no-block", "restart", "tandem")) return
+        if (!isInstalled()) return
+        val pid = ProcessHandle.current().pid()
+        spawn(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path))
     }
 
     private fun awaitFree(lock: File) {
@@ -181,6 +197,12 @@ class Installer(
         } finally {
             Files.deleteIfExists(tmp)
         }
+    }
+
+    private fun moveIn(from: File) {
+        installed.parentFile.mkdirs()
+        Files.setPosixFilePermissions(from.toPath(), PosixFilePermissions.fromString("rwxr-xr-x"))
+        Files.move(from.toPath(), installed.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     private fun writeOrRemove(f: File, want: Boolean, text: () -> String) {

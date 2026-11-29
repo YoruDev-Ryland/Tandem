@@ -35,6 +35,12 @@ import dev.tandem.desktop.ui.TandemWindow
 import dev.tandem.desktop.ui.WindowEnv
 import dev.tandem.desktop.ui.XdgOpen
 import dev.tandem.desktop.ui.runUpgradePrompt
+import dev.tandem.app.update.UpdateStore
+import dev.tandem.desktop.update.DesktopUpdater
+import dev.tandem.desktop.update.builtInUpdateKey
+import dev.tandem.desktop.update.installAndRestart
+import dev.tandem.desktop.update.registerUpdateHandler
+import dev.tandem.desktop.update.verifyCommand
 import java.io.File
 import java.io.IOException
 import kotlin.system.exitProcess
@@ -60,6 +66,8 @@ sealed interface Command {
     data object Service : Command
     data class Ui(val tray: Boolean) : Command
     data object Version : Command
+    /** `tandem verify <file> <sig>`: not in the usage text; the release workflow checks its AppImage with it. */
+    data class Verify(val file: File, val sig: File) : Command
     data class Usage(val problem: String) : Command
 }
 
@@ -67,6 +75,7 @@ fun parseCommand(args: List<String>): Command = when {
     args.isEmpty() -> Command.Ui(tray = false)
     args == listOf("--version") || args == listOf("-v") -> Command.Version
     args == listOf("service") -> Command.Service
+    args.size == 3 && args[0] == "verify" -> Command.Verify(File(args[1]), File(args[2]))
     args.first() == "ui" && args.drop(1).all { it == "--tray" } && args.size <= 2 -> Command.Ui(tray = args.size == 2)
     else -> Command.Usage("unknown arguments: ${args.joinToString(" ")}")
 }
@@ -79,6 +88,7 @@ private const val USAGE = """usage: tandem [ui [--tray] | service | --version]
 fun main(args: Array<String>) {
     when (val c = parseCommand(args.toList())) {
         Command.Version -> println(tandemVersion())
+        is Command.Verify -> exitProcess(verifyCommand(c.file, c.sig))
         is Command.Usage -> { System.err.println("tandem: ${c.problem}\n$USAGE"); exitProcess(2) }
         Command.Service -> {
             val paths = DesktopPaths.fromEnv()
@@ -122,10 +132,27 @@ private suspend fun serve(paths: DesktopPaths, log: (String) -> Unit, stop: () -
     val installer = installer(paths)
     lateinit var service: DesktopService
     val notifier = DbusNotifications(log, onAction = { n -> noticeAction(n, service, installer, log) })
-    service = DesktopService(paths, { u, k -> ApiClient(u, k, platform = "linux") }, LinuxFs(), notifier, log = log)
+    var built: DesktopService? = null
+    // Only an installed Tandem updates itself (setup's in-process service and dev runs don't).
+    val updater = if (installer.isInstalled()) DesktopUpdater(
+        publicKey = builtInUpdateKey(),
+        store = UpdateStore(File(paths.state, "update.json")),
+        dir = installer.installed.parentFile,
+        appVersion = tandemVersion(),
+        // Read before the service exists too (the updater's first note): settings.json then.
+        autoUpdate = {
+            (built?.state?.value?.settings ?: readJson(File(paths.state, "settings.json"), DesktopSettings.serializer()))
+                ?.autoUpdate ?: true
+        },
+        apply = { f -> installAndRestart(installer, paths.runtime, f, log, stop) },
+        log = log,
+    ) else null
+    service = DesktopService(paths, { u, k -> ApiClient(u, k, platform = "linux") }, LinuxFs(), notifier, log = log, updater = updater)
+    built = service
     val server = ipcServerFor(service, paths, log)
     registerInstallHandlers(server, settings = { service.state.value.settings }, update = service::updateSettings,
         installer = installer, scope = this, stop = stop, log = log)
+    updater?.let { registerUpdateHandler(server, it, this) }
     log("Tandem ${tandemVersion()} service starting")
     try {
         launch(Dispatchers.IO) { service.run() }

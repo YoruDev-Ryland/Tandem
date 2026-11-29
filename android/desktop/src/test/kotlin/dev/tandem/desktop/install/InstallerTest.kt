@@ -302,4 +302,32 @@ class InstallerTest {
         assertFalse(i.setStartAtLogin(false))
         assertTrue(logs.toString(), logs.contains("systemctl --user disable tandem failed (exit 1)"))
     }
+
+    @Test fun `an upgrade can move a checked download into place`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        val ready = File(installed.parentFile, ".tandem-update-2001.part").apply { writeText("appimage v2") }
+        i.upgradeFrom(ready, move = true)
+        assertEquals("appimage v2", installed.readText())
+        assertFalse(ready.exists())
+        assertEquals("rwxr-xr-x", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(installed.toPath())))
+    }
+
+    @Test fun `the service restarts itself through systemd without waiting on the job`() {
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        ran.clear(); spawned.clear()
+        i.restartSelf()
+        assertEquals(listOf(listOf("systemctl", "--user", "--no-block", "restart", "tandem")), ran)
+        assertTrue(spawned.isEmpty())
+    }
+
+    @Test fun `without systemd the service leaves a starter that waits for it to exit`() {
+        val i = installer(systemctl = { 1 })
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        spawned.clear()
+        i.restartSelf()
+        val pid = ProcessHandle.current().pid()
+        assertEquals(listOf(listOf("/bin/sh", "-c", "while kill -0 $pid 2>/dev/null; do sleep 0.2; done; exec \"\$0\" service", installed.path)), spawned)
+    }
 }

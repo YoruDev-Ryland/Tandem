@@ -12,13 +12,18 @@ const val SHA_ASSET = "tandem.apk.sha256"
 
 data class ReleaseAsset(val name: String, val url: String, val size: Long)
 
-/** A published release of the app, as GitHub's `releases/latest` describes it. */
+/**
+ * A published release of the app, as GitHub's `releases/latest` describes it. [apk] is the asset that installs (the
+ * APK on Android, the AppImage on Linux) and [sha256] its checksum; [assets] are all its usable assets, those two
+ * included (the Linux updater finds its signature there).
+ */
 data class Release(
     val tag: String,
     val versionName: String,
     val versionCode: Int,
     val apk: ReleaseAsset,
     val sha256: ReleaseAsset,
+    val assets: List<ReleaseAsset> = listOf(apk, sha256),
 )
 
 sealed interface ReleaseParse {
@@ -45,10 +50,10 @@ private class GhRelease(
 private val json = Json { ignoreUnknownKeys = true }
 
 /**
- * Reads GitHub's answer for the latest release. Only the exact asset names count; a link must be https ([httpsOnly]
- * is off only for tests against a local server).
+ * Reads GitHub's answer for the latest release. Only the exact asset names count ([asset] and its [checksum]: the
+ * APK's by default); a link must be https ([httpsOnly] is off only for tests against a local server).
  */
-fun parseRelease(body: String, httpsOnly: Boolean = true): ReleaseParse {
+fun parseRelease(body: String, httpsOnly: Boolean = true, asset: String = APK_ASSET, checksum: String = SHA_ASSET): ReleaseParse {
     val gh = try {
         json.decodeFromString<GhRelease>(body)
     } catch (_: Exception) {
@@ -56,11 +61,12 @@ fun parseRelease(body: String, httpsOnly: Boolean = true): ReleaseParse {
     }
     if (gh.draft || gh.prerelease) return ReleaseParse.Invalid("the latest release is a draft or a prerelease")
     val code = ReleaseTag.versionCode(gh.tag) ?: return ReleaseParse.Invalid("the release tag \"${gh.tag}\" is not a version")
-    fun asset(name: String) = gh.assets.firstOrNull { it.name == name && it.size > 0 && (it.url.startsWith("https://") || !httpsOnly && it.url.startsWith("http://")) }
-        ?.let { ReleaseAsset(it.name, it.url, it.size) }
-    val apk = asset(APK_ASSET) ?: return ReleaseParse.Invalid("the release has no $APK_ASSET")
-    val sha = asset(SHA_ASSET) ?: return ReleaseParse.Invalid("the release has no $SHA_ASSET")
-    return ReleaseParse.Ok(Release(gh.tag, gh.tag.removePrefix("v"), code, apk, sha))
+    val usable = gh.assets.filter { it.size > 0 && (it.url.startsWith("https://") || !httpsOnly && it.url.startsWith("http://")) }
+        .map { ReleaseAsset(it.name, it.url, it.size) }
+    fun named(name: String) = usable.firstOrNull { it.name == name }
+    val apk = named(asset) ?: return ReleaseParse.Invalid("the release has no $asset")
+    val sha = named(checksum) ?: return ReleaseParse.Invalid("the release has no $checksum")
+    return ReleaseParse.Ok(Release(gh.tag, gh.tag.removePrefix("v"), code, apk, sha, usable))
 }
 
 private val SHA256_HEX = Regex("[0-9a-f]{64}")
