@@ -1,0 +1,51 @@
+package dev.tandem.desktop.ipc
+
+import dev.tandem.desktop.service.DesktopSettings
+import dev.tandem.desktop.service.ServiceState
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Bumped when a request or message changes in a way an older peer can't read. The first line the server sends says which it speaks. */
+const val IPC_PROTOCOL = 1
+
+/** One JSON object per line; the `type` field says which request or message it is. */
+internal val ipcJson = Json { classDiscriminator = "type"; ignoreUnknownKeys = true; encodeDefaults = true }
+
+/** What the tray and window ask of the service. */
+@Serializable
+sealed interface IpcRequest {
+    /** Answered with a [IpcMessage.State]. */
+    @Serializable @SerialName("getState") data object GetState : IpcRequest
+    @Serializable @SerialName("syncNow") data object SyncNow : IpcRequest
+    @Serializable @SerialName("pause") data class Pause(val millis: Long) : IpcRequest
+    @Serializable @SerialName("resume") data object Resume : IpcRequest
+
+    /** Carries the device key: [toString] hides it, and nothing logs a request body. */
+    @Serializable @SerialName("setCredentials")
+    data class SetCredentials(val url: String, val key: String, val deviceName: String, val deviceId: String? = null) : IpcRequest {
+        override fun toString() = "SetCredentials(url=$url, key=<hidden>, deviceName=$deviceName)"
+    }
+    @Serializable @SerialName("signOut") data object SignOut : IpcRequest
+    @Serializable @SerialName("updateSettings") data class UpdateSettings(val settings: DesktopSettings) : IpcRequest
+
+    /** In the protocol, answered `not_supported` until a handler is registered on the server. */
+    @Serializable @SerialName("checkUpdate") data object CheckUpdate : IpcRequest
+    @Serializable @SerialName("uninstall") data object Uninstall : IpcRequest
+}
+
+/** What the service says to the tray and window. */
+@Serializable
+sealed interface IpcMessage {
+    /** The first line of every connection. */
+    @Serializable @SerialName("hello") data class Hello(val protocol: Int, val appVersion: String) : IpcMessage
+
+    /** Sent right after the hello, on every change, and as the answer to getState. */
+    @Serializable @SerialName("state") data class State(val state: ServiceState) : IpcMessage
+
+    /** [code]: `bad_request`, `too_large`, `not_supported`, `internal_error`. [message] is for people and never echoes a request. */
+    @Serializable @SerialName("error") data class Error(val code: String, val message: String? = null) : IpcMessage
+}
+
+internal fun encodeLine(m: IpcMessage): String = ipcJson.encodeToString(IpcMessage.serializer(), m) + "\n"
+internal fun encodeLine(r: IpcRequest): String = ipcJson.encodeToString(IpcRequest.serializer(), r) + "\n"
