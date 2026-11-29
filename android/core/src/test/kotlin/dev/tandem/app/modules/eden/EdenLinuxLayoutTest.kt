@@ -70,7 +70,7 @@ class EdenLinuxLayoutTest {
         xdgConfig(nand = nand)
         val d = module().detect(fs, none)!!
         assertEquals("eden", d.emulatorId)
-        assertEquals("xdg", d.pkg)
+        assertEquals("xdg", d.extraRoots["install"])
         assertEquals("", d.version)
         assertEquals(xdgData, d.dataRoot)
         assertEquals(nand, d.extraRoots["nand"])
@@ -104,7 +104,7 @@ class EdenLinuxLayoutTest {
         val save = mkdirs("$home/flat-saves")
         qtConfig("$app/config/eden/qt-config.ini", save = save)
         val d = module().detect(fs, none)!!
-        assertEquals("flatpak:dev.eden_emu.Eden", d.pkg)
+        assertEquals("flatpak:dev.eden_emu.Eden", d.extraRoots["install"])
         assertEquals("$app/data/eden", d.dataRoot)
         assertEquals("$app/data/eden/nand", d.extraRoots["nand"])
         assertEquals("$save/user/save", d.extraRoots["saveRoot"])
@@ -116,16 +116,47 @@ class EdenLinuxLayoutTest {
         xdgConfig()
         val over = mkdirs("$home/Portable/user")
         val d = module(over).detect(fs, none)!!
-        assertEquals("override", d.pkg)
+        assertEquals("override", d.extraRoots["install"])
         assertEquals(over, d.dataRoot)
         assertEquals("$over/nand", d.extraRoots["nand"])
         assertEquals("$over/nand/user/save", d.extraRoots["saveRoot"])
     }
 
+    @Test fun override_ignores_the_xdg_configs_nand_directory() {
+        dataRoot(xdgData)
+        val games = mkdirs("$home/Games/Switch")
+        xdgConfig(nand = "$xdgData/nand", save = mkdirs("$home/xdg-saves"), gamedirs = listOf(games))
+        val over = mkdirs("$home/Portable/user")
+        dataRoot(over)
+        put("$games/Zelda [0100BBBB00000000].xci")
+        val m = module(over)
+        val d = m.detect(fs, none)!!
+        assertEquals(over, d.dataRoot)
+        assertEquals("$over/nand", d.extraRoots["nand"])
+        assertEquals("$over/nand/user/save", d.extraRoots["saveRoot"])
+        assertEquals("gamedirs still come from the xdg config", listOf("0100BBBB00000000"),
+            m.installedGames(fs, d, none).map { it.gameKey })
+    }
+
+    @Test fun linux_detected_package_is_eden_for_every_install_kind() {
+        dataRoot(xdgData)
+        xdgConfig()
+        val m = module()
+        assertEquals("eden", m.detect(fs, none)!!.pkg)
+        dataRoot("$home/.var/app/dev.eden_emu.Eden/data/eden")
+        assertEquals("flatpak:dev.eden_emu.Eden", m.detect(fs, none)!!.extraRoots["install"])
+        assertEquals("eden", m.detect(fs, none)!!.pkg)
+        val over = mkdirs("$home/Portable/user")
+        val o = module(over).detect(fs, none)!!
+        assertEquals("override", o.extraRoots["install"])
+        assertEquals("eden", o.pkg)
+        assertEquals(listOf("eden"), module().processPackages(o))
+    }
+
     @Test fun missing_override_falls_back_to_detection() {
         dataRoot(xdgData)
         xdgConfig()
-        assertEquals("xdg", module("$home/nowhere").detect(fs, none)!!.pkg)
+        assertEquals("xdg", module("$home/nowhere").detect(fs, none)!!.extraRoots["install"])
     }
 
     @Test fun save_directory_set_moves_the_save_root() {

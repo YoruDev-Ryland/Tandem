@@ -27,7 +27,7 @@ class EdenModule(layout: EdenLayout = EdenLayout.Android()) : EmulatorModule {
 
     override val displayName = "Eden"
     override val packages =
-        if (linux != null) listOf("eden") else listOf("dev.eden.eden_emulator", "dev.eden.eden_emulator.combo", "dev.igawa6.edenduo")
+        if (linux != null) listOf(LINUX_PACKAGE) else listOf("dev.eden.eden_emulator", "dev.eden.eden_emulator.combo", "dev.igawa6.edenduo")
 
     private val hex16 = Regex("[0-9A-Fa-f]{16}")
     private val hex32 = Regex("[0-9A-Fa-f]{32}")
@@ -44,12 +44,14 @@ class EdenModule(layout: EdenLayout = EdenLayout.Android()) : EmulatorModule {
 
     /**
      * Linux: the override when its folder exists, else the first Flatpak (any app id containing "eden") or XDG data
-     * folder that has a nand (its own `nand`, or the one its qt-config.ini names). [Detected.pkg] is the install kind.
+     * folder that has a nand (its own `nand`, or the one its qt-config.ini names). [Detected.pkg] is always "eden"
+     * (the process the running check looks for); the install kind is `extraRoots["install"]`.
      */
     private fun detectLinux(fs: Fs, l: EdenLayout.Linux): Detected? {
-        fun found(kind: String, root: String, cfg: Map<String, String>) = Detected(emulatorId, kind, "", root,
-            mapOf("saveRoot" to saveRoot(cfg, root), "nand" to nand(cfg, root)))
-        l.override?.takeIf { fs.stat(it)?.isDir == true }?.let { return found(OVERRIDE, it, readIni(fs, linuxConfigFile(l, OVERRIDE))) }
+        fun found(kind: String, root: String, cfg: Map<String, String>) = Detected(emulatorId, LINUX_PACKAGE, "", root,
+            mapOf("saveRoot" to saveRoot(cfg, root), "nand" to nand(cfg, root), INSTALL to kind))
+        // The override is Eden's data folder: its own nand. The XDG config's nand/save paths describe the XDG install.
+        l.override?.takeIf { fs.stat(it)?.isDir == true }?.let { return found(OVERRIDE, it, emptyMap()) }
         val candidates = fs.list("${l.home}/.var/app")
             .filter { it.isDir && it.path.substringAfterLast('/').contains("eden", ignoreCase = true) }
             .sortedBy { it.path }
@@ -69,7 +71,7 @@ class EdenModule(layout: EdenLayout = EdenLayout.Android()) : EmulatorModule {
 
     /** The parsed config for [d]: config/config.ini in the data root on Android, qt-config.ini on Linux. */
     private fun configOf(fs: Fs, d: Detected): Map<String, String> =
-        if (linux != null) readIni(fs, linuxConfigFile(linux, d.pkg)) else readConfig(fs, d.dataRoot)
+        if (linux != null) readIni(fs, linuxConfigFile(linux, d.extraRoots[INSTALL] ?: XDG)) else readConfig(fs, d.dataRoot)
 
     /** Parsed Qt ini: plain keys, the first non-empty value wins, flattened; keeps "Paths\x" and bare "x" forms. */
     internal fun readConfig(fs: Fs, dataRoot: String): Map<String, String> = readIni(fs, "$dataRoot/config/config.ini")
@@ -229,5 +231,7 @@ class EdenModule(layout: EdenLayout = EdenLayout.Android()) : EmulatorModule {
         const val OVERRIDE = "override"
         const val FLATPAK = "flatpak:"
         const val XDG = "xdg"
+        const val INSTALL = "install"
+        const val LINUX_PACKAGE = "eden"
     }
 }
