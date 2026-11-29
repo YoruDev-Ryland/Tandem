@@ -7,7 +7,9 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -104,5 +106,143 @@ class LaunchTest {
         assertEquals(Command.Service, parseCommand(listOf("service")))
         assertEquals(Command.Version, parseCommand(listOf("--version")))
         assertTrue(parseCommand(listOf("frobnicate")) is Command.Usage)
+    }
+
+    // ---- the upgrade reaches a running UI ----
+
+    private fun installerFor(home: File, versions: Map<String, String>, spawned: MutableList<List<String>>) = Installer(
+        home, download, run = { 0 }, paths = dev.tandem.desktop.service.DesktopPaths(
+            File(home, ".local/state/tandem"), File(home, ".local/share/tandem"), File(root, "run"), home),
+        spawn = { spawned += it }, versionOf = { f -> versions[f.readText()] }, env = emptyMap())
+
+    @Test fun `a newer download is offered while the installed UI runs, which is told to relaunch`() {
+        val home = File(root, "home")
+        val spawned = mutableListOf<List<String>>()
+        val versions = mapOf("new" to "0.3.0", "old" to "0.2.0")
+        val inst = installerFor(home, versions, spawned)
+        inst.installed.apply { parentFile.mkdirs(); writeText("old") }
+        val relaunches = AtomicInteger()
+        val shows = AtomicInteger()
+        val running = UiInstance.claim(File(root, "run"), onRelaunch = { relaunches.incrementAndGet() }) { shows.incrementAndGet() }!!
+        try {
+            val offered = mutableListOf<Pair<String, String?>>()
+            val start = UiStart(File(root, "run"), inst, download, "0.3.0", File(root, "run/service.lock"),
+                prompt = { v, iv, update, _ -> offered += v to iv; assertNull(update()) }, spawn = { spawned += it })
+
+            assertNull(start.start(trayOnly = false, onRelaunch = {}, onShow = { error("not this one") }))
+
+            assertEquals(listOf("0.3.0" to "0.2.0"), offered)
+            assertEquals("new", inst.installed.readText())
+            val end = System.currentTimeMillis() + 5_000
+            while (relaunches.get() == 0 && System.currentTimeMillis() < end) Thread.sleep(10)
+            assertEquals(1, relaunches.get())
+            assertEquals(0, shows.get())
+            assertTrue("the running UI relaunches itself; nothing else starts a UI: $spawned", spawned.none { "ui" in it })
+        } finally {
+            running.close()
+        }
+    }
+
+    @Test fun `keeping the installed copy shows the running UI, or starts it`() {
+        val home = File(root, "home")
+        val spawned = mutableListOf<List<String>>()
+        val inst = installerFor(home, mapOf("new" to "0.3.0", "old" to "0.2.0"), spawned)
+        inst.installed.apply { parentFile.mkdirs(); writeText("old") }
+        val start = UiStart(File(root, "run"), inst, download, "0.3.0", File(root, "run/service.lock"),
+            prompt = { _, _, _, keep -> keep() }, spawn = { spawned += it })
+        assertNull(start.start(trayOnly = false, onRelaunch = {}, onShow = {}))
+        assertEquals(listOf(listOf(inst.installed.path, "ui")), spawned)
+
+        spawned.clear()
+        val shows = AtomicInteger()
+        val running = UiInstance.claim(File(root, "run")) { shows.incrementAndGet() }!!
+        try {
+            assertNull(start.start(trayOnly = false, onRelaunch = {}, onShow = {}))
+            val end = System.currentTimeMillis() + 5_000
+            while (shows.get() == 0 && System.currentTimeMillis() < end) Thread.sleep(10)
+            assertEquals(1, shows.get())
+            assertTrue(spawned.isEmpty())
+        } finally {
+            running.close()
+        }
+    }
+
+    @Test fun `an older download with the installed UI running just shows it`() {
+        val home = File(root, "home")
+        val spawned = mutableListOf<List<String>>()
+        val inst = installerFor(home, mapOf("new" to "0.1.0", "old" to "0.2.0"), spawned)
+        inst.installed.apply { parentFile.mkdirs(); writeText("old") }
+        val shows = AtomicInteger()
+        val running = UiInstance.claim(File(root, "run")) { shows.incrementAndGet() }!!
+        try {
+            val start = UiStart(File(root, "run"), inst, download, "0.1.0", File(root, "run/service.lock"),
+                prompt = { _, _, _, _ -> error("no prompt for an older download") }, spawn = { spawned += it })
+            assertNull(start.start(trayOnly = false, onRelaunch = {}, onShow = {}))
+            val end = System.currentTimeMillis() + 5_000
+            while (shows.get() == 0 && System.currentTimeMillis() < end) Thread.sleep(10)
+            assertEquals(1, shows.get())
+            assertTrue(spawned.isEmpty())
+        } finally {
+            running.close()
+        }
+    }
+
+    // ---- the first-run service ----
+
+    @Test fun `a failed install restores the first-run service and says why`() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val started = AtomicInteger()
+        val first = FirstRunService({ started.incrementAndGet(); scope.launch { kotlinx.coroutines.awaitCancellation() } })
+        first.start()
+        val connected = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val e = runCatching { first.finish(connected) { throw java.io.IOException("disk full") } }.exceptionOrNull()
+        assertEquals("disk full", e?.message)
+        assertEquals(2, started.get())
+        assertTrue(first.job!!.isActive)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    @Test fun `a first-run service that won't stop fails Finish instead of hanging`() = runBlocking {
+        val stuck = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            withContext(kotlinx.coroutines.NonCancellable) { kotlinx.coroutines.delay(60_000) }
+        }
+        val first = FirstRunService({ stuck }, stopTimeoutMillis = 200)
+        first.start()
+        var installed = false
+        val e = runCatching { first.finish(kotlinx.coroutines.flow.MutableStateFlow(false)) { installed = true } }.exceptionOrNull()
+        assertEquals("the setup service didn't stop", e?.message)
+        assertFalse(installed)
+    }
+
+    @Test fun `finish hands over once the installed service answers`() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
+        val first = FirstRunService({ scope.launch { kotlinx.coroutines.awaitCancellation() } })
+        first.start()
+        val connected = kotlinx.coroutines.flow.MutableStateFlow(true)
+        first.finish(connected) { connected.value = true }
+        assertNull(first.job)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+    }
+
+    // ---- locks this process holds ----
+
+    @Test fun `probing a lock this process holds keeps the OS lock`() {
+        val lockFile = File(root, "run/service.lock")
+        val l = ProcessLock.tryAcquire(lockFile)!!
+        try {
+            repeat(3) {
+                assertNull(ProcessLock.tryAcquire(lockFile))
+                assertEquals(ProcessHandle.current().pid(), ProcessLock.holder(lockFile))
+            }
+            val ino = java.nio.file.Files.getAttribute(lockFile.toPath(), "unix:ino") as Long
+            val me = ProcessHandle.current().pid()
+            val held = File("/proc/locks").readLines().any { line ->
+                val f = line.split(Regex("\\s+"))
+                f.contains("POSIX") && f.contains(me.toString()) && f.any { it.endsWith(":$ino") }
+            }
+            assertTrue("the kernel still lists our lock on $lockFile", held)
+        } finally {
+            l.close()
+        }
     }
 }

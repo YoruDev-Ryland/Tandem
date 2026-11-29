@@ -34,6 +34,16 @@ class Installer(
     private val versionOf: (File) -> String? = ::appImageVersion,
     /** Where the non-secret settings that should reach the service come from (`TANDEM_UPDATE_REPO`). */
     private val env: Map<String, String> = System.getenv(),
+    private val log: (String) -> Unit = {},
+    /** Asks the running service to exit over its socket; false when it can't be reached. */
+    private val askShutdown: () -> Boolean = { requestShutdown(File(paths.runtime, "ui.sock")) },
+    /** Who holds the service lock (ProcessLock.holder). */
+    private val holderOf: (File) -> Long? = ProcessLock::holder,
+    /** A process's command line, null when it can't be read. */
+    private val cmdlineOf: (Long) -> List<String>? = ::procCmdline,
+    /** SIGTERM to a process already checked to be a Tandem service. */
+    private val signal: (Long) -> Unit = { pid -> ProcessHandle.of(pid).ifPresent { it.destroy() } },
+    private val stopWaitMillis: Long = 10_000,
 ) {
     private val configHome = paths.configHome
     private val dataHome = paths.dataHome
@@ -77,23 +87,42 @@ class Installer(
         }
     }
 
-    /** Restarts the service on the installed copy: systemd's restart, else stop the lock's holder and start a new one. */
-    fun restartService(serviceLock: File) {
-        if (unit.exists() && systemctl("restart", "tandem")) return
-        ProcessLock.holder(serviceLock)?.let { pid ->
-            ProcessHandle.of(pid).ifPresent { p ->
-                p.destroy()
-                runCatching { p.onExit().get(10, TimeUnit.SECONDS) }
+    /**
+     * Restarts the service on the installed copy: systemd's restart; else asks the running one to exit (a shutdown
+     * request on its socket), and only if it is still there signals the lock's holder, and only when that is a Tandem
+     * service and not this process. Then starts the installed one. False when the old one couldn't be stopped.
+     */
+    fun restartService(serviceLock: File): Boolean {
+        if (unit.exists() && systemctl("restart", "tandem")) return true
+        if (holderOf(serviceLock) != null) {
+            if (askShutdown()) awaitFree(serviceLock)
+            val pid = holderOf(serviceLock)
+            if (pid != null) {
+                val cmd = cmdlineOf(pid)
+                if (pid == ProcessHandle.current().pid() || cmd == null || !isTandemService(cmd, installed)) {
+                    log("not stopping pid $pid: it isn't a Tandem service (${cmd?.firstOrNull() ?: "unknown"})")
+                    return false
+                }
+                signal(pid)
+                awaitFree(serviceLock)
+                if (holderOf(serviceLock) != null) { log("the old Tandem service (pid $pid) didn't stop"); return false }
             }
         }
         if (isInstalled()) spawn(listOf(installed.path, "service"))
+        return true
+    }
+
+    private fun awaitFree(lock: File) {
+        val end = System.currentTimeMillis() + stopWaitMillis
+        while (holderOf(lock) != null && System.currentTimeMillis() < end) Thread.sleep(50)
     }
 
     /** Settings' Start at login. The service keeps running now either way. */
-    fun setStartAtLogin(on: Boolean) {
-        if (!isInstalled()) return
-        if (unit.exists()) systemctl(if (on) "enable" else "disable", "tandem")
-        else writeOrRemove(serviceEntry, on) { desktopEntry("service", autostart = true) }
+    fun setStartAtLogin(on: Boolean): Boolean {
+        if (!isInstalled()) return true
+        if (unit.exists()) return systemctl(if (on) "enable" else "disable", "tandem")
+        writeOrRemove(serviceEntry, on) { desktopEntry("service", autostart = true) }
+        return true
     }
 
     /** Settings' Tray icon: whether the tray starts at login. */
@@ -134,7 +163,12 @@ class Installer(
         return ServiceMode.Autostart
     }
 
-    private fun systemctl(vararg args: String): Boolean = run(listOf("systemctl", "--user") + args) == 0
+    private fun systemctl(vararg args: String): Boolean {
+        val cmd = listOf("systemctl", "--user") + args
+        val code = run(cmd)
+        if (code != 0) log("${cmd.joinToString(" ")} failed (exit $code)")
+        return code == 0
+    }
 
     private fun copyIn(from: File) {
         if (installed.exists() && Files.isSameFile(from.toPath(), installed.toPath())) return
@@ -185,6 +219,33 @@ class Installer(
     private companion object {
         val REPO = Regex("[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
     }
+}
+
+/**
+ * Whether [cmdline] is a Tandem service: its last argument is `service`, and it is the installed AppImage, the
+ * AppImage's launcher (named Tandem) or the app's main class on a JVM.
+ */
+internal fun isTandemService(cmdline: List<String>, installed: File): Boolean {
+    if (cmdline.size < 2 || cmdline.last() != "service") return false
+    val exe = cmdline.first()
+    return exe == installed.path || File(exe).name in setOf("Tandem", "tandem", "Tandem.AppImage") ||
+        "dev.tandem.desktop.MainKt" in cmdline
+}
+
+/** /proc/<pid>/cmdline as arguments; null when it can't be read (gone, or another user's). */
+fun procCmdline(pid: Long): List<String>? = runCatching {
+    String(Files.readAllBytes(File("/proc/$pid/cmdline").toPath())).split('\u0000').dropLastWhile { it.isEmpty() }
+}.getOrNull()?.takeIf { it.isNotEmpty() }
+
+/** Sends a shutdown request to the service on [socket]; false when nothing listens. */
+fun requestShutdown(socket: File): Boolean = try {
+    java.nio.channels.SocketChannel.open(java.net.StandardProtocolFamily.UNIX).use {
+        it.connect(java.net.UnixDomainSocketAddress.of(socket.toPath()))
+        it.write(java.nio.ByteBuffer.wrap(dev.tandem.desktop.ipc.encodeLine(dev.tandem.desktop.ipc.IpcRequest.Shutdown).toByteArray()))
+    }
+    true
+} catch (e: IOException) {
+    false
 }
 
 /** [path] as one argument of a systemd command line: quoted when it holds spaces or quotes; `%` doubled. */

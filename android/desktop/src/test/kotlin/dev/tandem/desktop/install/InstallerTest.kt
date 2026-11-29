@@ -220,4 +220,86 @@ class InstallerTest {
         assertTrue(u, u.contains("Environment=TANDEM_UPDATE_REPO=someone/fork\n"))
         assertFalse(u, u.contains("SECRET"))
     }
+
+    // ---- restarting without systemd ----
+
+    private fun noSystemd(holder: () -> Long?, askShutdown: () -> Boolean, signalled: MutableList<Long>, logs: MutableList<String>,
+                          cmdline: (Long) -> List<String>? = ::procCmdline) =
+        Installer(home, download, run = { if (it.firstOrNull() == "systemctl") 1 else 0 }, paths = paths(), spawn = { spawned += it },
+            versionOf = { null }, env = emptyMap(), log = { logs += it }, askShutdown = askShutdown,
+            holderOf = { holder() }, cmdlineOf = cmdline, signal = { signalled += it }, stopWaitMillis = 300)
+
+    @Test fun `a restart without systemd asks the service to exit first`() {
+        var holder: Long? = 4242
+        val signalled = mutableListOf<Long>()
+        val i = noSystemd({ holder }, askShutdown = { holder = null; true }, signalled, mutableListOf())
+        i.install(startAtLogin = true, tray = false, menuEntry = false)
+        spawned.clear()
+
+        assertTrue(i.restartService(File(home, "run/service.lock")))
+        assertTrue("no signal was needed", signalled.isEmpty())
+        assertEquals(listOf(listOf(installed.path, "service")), spawned)
+    }
+
+    @Test fun `a restart never signals a process that isn't a Tandem service`() {
+        val other = ProcessBuilder("sleep", "30").start()
+        try {
+            val signalled = mutableListOf<Long>()
+            val logs = mutableListOf<String>()
+            val i = noSystemd({ other.pid() }, askShutdown = { false }, signalled, logs)
+            i.install(startAtLogin = true, tray = false, menuEntry = false)
+            spawned.clear()
+
+            assertFalse(i.restartService(File(home, "run/service.lock")))
+            assertTrue(signalled.isEmpty())
+            assertTrue(other.isAlive)
+            assertTrue(spawned.isEmpty())
+            assertTrue(logs.toString(), logs.any { it.contains("isn't a Tandem service") && it.contains("sleep") })
+        } finally {
+            other.destroyForcibly()
+        }
+    }
+
+    @Test fun `a restart never signals this process`() {
+        val me = ProcessHandle.current().pid()
+        val signalled = mutableListOf<Long>()
+        // Even when its command line would pass.
+        val i = noSystemd({ me }, askShutdown = { false }, signalled, mutableListOf(),
+            cmdline = { listOf("/tmp/.mount_x/bin/Tandem", "service") })
+        i.install(startAtLogin = true, tray = false, menuEntry = false)
+        assertFalse(i.restartService(File(home, "run/service.lock")))
+        assertTrue(signalled.isEmpty())
+    }
+
+    @Test fun `a Tandem service that ignores the request is signalled`() {
+        installer(systemctl = { 1 }).install(startAtLogin = true, tray = false, menuEntry = false)
+        spawned.clear()
+        var holder: Long? = 4242
+        val signalled = mutableListOf<Long>()
+        val i = Installer(home, download, run = { 1 }, paths = paths(), spawn = { spawned += it }, versionOf = { null },
+            env = emptyMap(), askShutdown = { true }, holderOf = { holder }, cmdlineOf = { listOf(installed.path, "service") },
+            signal = { signalled += it; holder = null }, stopWaitMillis = 200)
+        // The request goes unheeded; the signal is what frees the lock.
+        assertTrue(i.restartService(File(home, "run/service.lock")))
+        assertEquals(listOf(4242L), signalled)
+        assertEquals(listOf(listOf(installed.path, "service")), spawned)
+    }
+
+    @Test fun `what counts as a Tandem service`() {
+        assertTrue(isTandemService(listOf(installed.path, "service"), installed))
+        assertTrue(isTandemService(listOf("/tmp/.mount_Tandem1/bin/Tandem", "service"), installed))
+        assertTrue(isTandemService(listOf("/usr/bin/java", "-cp", "x.jar", "dev.tandem.desktop.MainKt", "service"), installed))
+        assertFalse(isTandemService(listOf("/tmp/.mount_Tandem1/bin/Tandem", "ui"), installed))
+        assertFalse(isTandemService(listOf("/usr/bin/sleep", "service"), installed))
+        assertFalse(isTandemService(listOf("service"), installed))
+    }
+
+    @Test fun `failing systemctl calls are logged`() {
+        val logs = mutableListOf<String>()
+        val i = Installer(home, download, run = { if (it.getOrNull(2) == "disable") 1 else 0 }, paths = paths(), spawn = {},
+            versionOf = { null }, env = emptyMap(), log = { logs += it })
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        assertFalse(i.setStartAtLogin(false))
+        assertTrue(logs.toString(), logs.contains("systemctl --user disable tandem failed (exit 1)"))
+    }
 }

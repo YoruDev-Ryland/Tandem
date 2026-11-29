@@ -75,6 +75,12 @@ class DesktopService(
     private val pauseState = PauseState(File(paths.state, "pause.json"), clock)
     private val settingsFile = File(paths.state, "settings.json")
     private val accountFile = File(paths.state, "account.json")
+    /**
+     * Present while this PC has a sign-in it could lose: written at sign-in, removed by a sign-out the user made.
+     * The "isn't signed in" notice is about losing a sign-in, so a PC that never had one (first run, setup) and one
+     * the user signed out of never get it, across restarts too.
+     */
+    private val signedInMark = File(paths.state, "signed-in")
 
     /** autoApply lives in state.json (the session reads it there); the rest in settings.json. */
     @Volatile private var settings: DesktopSettings =
@@ -147,6 +153,7 @@ class DesktopService(
         this.deviceName = deviceName
         writeJsonAtomic(accountFile, Account.serializer(), Account(deviceName))
         userSignedOut = false
+        markSignedIn()
         needsYou = emptyList()
         policy.signedIn()
         log("signed in to ${url.trimEnd('/')} as $deviceName")
@@ -159,6 +166,7 @@ class DesktopService(
         keyFile.delete()
         deviceName = null
         accountFile.delete()
+        signedInMark.delete()
         userSignedOut = true
         needsYou = emptyList()
         log("signed out")
@@ -185,6 +193,10 @@ class DesktopService(
         publish()
     }
 
+    private fun markSignedIn() {
+        if (!signedInMark.exists()) runCatching { writeAtomic(signedInMark, "1\n".toByteArray(), private = false) }
+    }
+
     /** One supervisor pass: waits while signed out, revoked or paused; otherwise runs sessions, restarting failed ones. */
     private suspend fun supervise(): Nothing {
         while (true) {
@@ -194,10 +206,11 @@ class DesktopService(
             if (creds == null) {
                 policy.forgetOutage()
                 log("not signed in: open Tandem to sign in")
-                if (!userSignedOut) policy.signedOut()
+                if (!userSignedOut && signedInMark.exists()) policy.signedOut()
                 publish()
                 awaitCancellation()
             }
+            markSignedIn()
             if (store.revoked) {
                 policy.forgetOutage()
                 log("this PC was removed from the server: not syncing")

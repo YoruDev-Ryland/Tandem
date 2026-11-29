@@ -32,6 +32,7 @@ class ServiceHandlersTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ran = CopyOnWriteArrayList<List<String>>()
     private val logs = CopyOnWriteArrayList<String>()
+    @Volatile private var systemctlFails = false
 
     @Before fun setUp() { root = Files.createTempDirectory(Path.of("/tmp"), "svc").toFile() }
     @After fun tearDown() { scope.cancel(); root.deleteRecursively() }
@@ -47,7 +48,8 @@ class ServiceHandlersTest {
 
     private fun start(): Running {
         val download = File(root, "Tandem.AppImage").apply { writeText("x") }
-        val installer = Installer(root, download, run = { ran += it; 0 }, paths = paths, spawn = {}, versionOf = { null }, env = emptyMap())
+        val installer = Installer(root, download, run = { ran += it; if (systemctlFails) 1 else 0 }, paths = paths, spawn = {}, versionOf = { null },
+            env = emptyMap(), log = { logs += it })
         installer.install(startAtLogin = true, tray = true, menuEntry = true)
         ran.clear()
         val flow = MutableStateFlow(state())
@@ -106,5 +108,20 @@ class ServiceHandlersTest {
         val r = start()
         val reply = r.client.call(IpcRequest.CheckUpdate)
         assertTrue("$reply", reply is IpcMessage.Error && reply.code == "not_supported")
+    }
+
+    @Test fun `a shutdown request stops the service`() = runBlocking {
+        val r = start()
+        assertTrue(dev.tandem.desktop.install.requestShutdown(File(paths.runtime, "ui.sock")))
+        await("stopped") { r.stops.get() == 1 }
+        assertTrue(ran.isEmpty())
+    }
+
+    @Test fun `a toggle whose systemctl fails is logged`() = runBlocking {
+        val r = start()
+        systemctlFails = true
+        r.client.send(IpcRequest.UpdateSettings(DesktopSettings(startAtLogin = false)))
+        await("logged") { logs.any { it == "couldn't turn start at login off" } }
+        assertTrue(logs.toString(), logs.contains("systemctl --user disable tandem failed (exit 1)"))
     }
 }

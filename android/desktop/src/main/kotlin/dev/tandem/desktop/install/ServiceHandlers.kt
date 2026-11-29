@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
  *   the tray's Hide and the window's toggle both reach it. The tray in the running UI follows the setting itself.
  * - uninstall: removes Tandem (keeping state and backups), answers with what was kept, and only then [stop]s the
  *   service, [stopDelayMillis] later, so the answer gets out first.
+ * - shutdown: [stop]s, the same way (a restart without systemd asks for this before any signal).
  * checkUpdate stays unanswered here (`not_supported`) until the updater registers it.
  */
 fun registerInstallHandlers(
@@ -34,8 +35,24 @@ fun registerInstallHandlers(
         update(req.settings)
         val new = req.settings
         withContext(Dispatchers.IO) {
-            if (old.startAtLogin != new.startAtLogin) installer.setStartAtLogin(new.startAtLogin)
-            if (old.trayIcon != new.trayIcon) installer.setTrayAutostart(new.trayIcon)
+            if (old.startAtLogin != new.startAtLogin && !installer.setStartAtLogin(new.startAtLogin)) {
+                log("couldn't turn start at login ${if (new.startAtLogin) "on" else "off"}")
+            }
+            if (old.trayIcon != new.trayIcon) {
+                try {
+                    installer.setTrayAutostart(new.trayIcon)
+                } catch (e: java.io.IOException) {
+                    log("couldn't ${if (new.trayIcon) "write" else "remove"} the tray autostart entry (${e.message})")
+                }
+            }
+        }
+        null
+    }
+    server.on(IpcRequest.Shutdown::class) {
+        log("asked to exit")
+        scope.launch {
+            delay(stopDelayMillis)
+            stop()
         }
         null
     }

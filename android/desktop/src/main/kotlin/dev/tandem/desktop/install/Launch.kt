@@ -52,16 +52,29 @@ fun staleSide(serverProtocol: Int, mine: Int): Stale? = when {
 /**
  * An exclusive lock on [file] for the life of this process (or until [close]); the file holds the holder's pid.
  * The file itself stays: removing a lock file races with the next taker.
+ *
+ * POSIX record locks belong to the process, and closing *any* descriptor of the file drops them. So this process
+ * never opens a file whose lock it already holds: [tryAcquire] and [holder] answer those from a per-JVM record.
  */
-class ProcessLock private constructor(private val channel: FileChannel, private val lock: FileLock) : AutoCloseable {
+class ProcessLock private constructor(private val key: String, private val channel: FileChannel, private val lock: FileLock) : AutoCloseable {
     override fun close() {
-        runCatching { lock.release() }
-        runCatching { channel.close() }
+        synchronized(HELD) {
+            if (HELD[key] !== this) return
+            HELD.remove(key)
+            runCatching { lock.release() }
+            runCatching { channel.close() }
+        }
     }
 
     companion object {
+        private val HELD = HashMap<String, ProcessLock>()
+
+        private fun keyOf(file: File): String = file.absoluteFile.normalize().path
+
         /** The lock, or null when another process (or this one) holds it. */
-        fun tryAcquire(file: File): ProcessLock? {
+        fun tryAcquire(file: File): ProcessLock? = synchronized(HELD) {
+            val key = keyOf(file)
+            if (key in HELD) return null
             // A new folder is made 0700: the locks live beside the sockets.
             file.absoluteFile.parentFile?.takeIf { !it.exists() }?.let { prepareSocketDir(it.toPath()) }
             val ch = FileChannel.open(file.toPath(), StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE)
@@ -76,11 +89,12 @@ class ProcessLock private constructor(private val channel: FileChannel, private 
             ch.truncate(0)
             ch.write(ByteBuffer.wrap("${ProcessHandle.current().pid()}\n".toByteArray()), 0)
             ch.force(false)
-            return ProcessLock(ch, lock)
+            ProcessLock(key, ch, lock).also { HELD[key] = it }
         }
 
-        /** The pid of whoever holds [file]'s lock now; null when nobody does. */
+        /** The pid of whoever holds [file]'s lock now (this process's own when it does); null when nobody does. */
         fun holder(file: File): Long? {
+            synchronized(HELD) { if (keyOf(file) in HELD) return ProcessHandle.current().pid() }
             if (!file.isFile) return null
             val free = tryAcquire(file)
             if (free != null) { free.close(); return null }
@@ -90,8 +104,9 @@ class ProcessLock private constructor(private val channel: FileChannel, private 
 }
 
 /**
- * One UI per user: the first `tandem ui` holds `ui.lock` in [dir] and listens on `window.sock`; a later one asks it
- * to show its window ([askToShow]) and exits.
+ * One UI per user: the first `tandem ui` holds `ui.lock` in [dir] and listens on `window.sock` for one-line
+ * requests from later starts: `show` (bring up the window) and `relaunch` (the installed copy was upgraded: start
+ * it and exit).
  */
 class UiInstance private constructor(
     private val lock: ProcessLock,
@@ -105,10 +120,14 @@ class UiInstance private constructor(
     }
 
     companion object {
-        private const val SHOW = "show"
+        const val SHOW = "show"
+        const val RELAUNCH = "relaunch"
 
-        /** This process is the UI, and [onShow] (on a background thread) hears later starts; null when another UI runs. */
-        fun claim(dir: File, onShow: () -> Unit): UiInstance? {
+        /**
+         * This process is the UI; [onShow] and [onRelaunch] (on a background thread) hear later starts. Null when
+         * another UI runs.
+         */
+        fun claim(dir: File, onRelaunch: () -> Unit = {}, onShow: () -> Unit): UiInstance? {
             prepareSocketDir(dir.toPath())
             val lock = ProcessLock.tryAcquire(File(dir, "ui.lock")) ?: return null
             val socket = File(dir, "window.sock")
@@ -127,7 +146,10 @@ class UiInstance private constructor(
                         ch.use {
                             val buf = ByteBuffer.allocate(64)
                             while (buf.hasRemaining() && it.read(buf) > 0) if (buf.array().take(buf.position()).contains('\n'.code.toByte())) break
-                            if (String(buf.array(), 0, buf.position()).trim() == SHOW) onShow()
+                            when (String(buf.array(), 0, buf.position()).trim()) {
+                                SHOW -> onShow()
+                                RELAUNCH -> onRelaunch()
+                            }
                         }
                     } catch (e: Exception) {
                         // a client that went away; keep listening
@@ -137,15 +159,21 @@ class UiInstance private constructor(
             return UiInstance(lock, server, socket)
         }
 
-        /** Asks the running UI to show its window; false when none answers. */
-        fun askToShow(dir: File): Boolean = try {
+        /** Whether a UI holds the lock in [dir]. */
+        fun isRunning(dir: File): Boolean = ProcessLock.holder(File(dir, "ui.lock")) != null
+
+        /** Sends [request] to the running UI; false when none answers. */
+        fun tell(dir: File, request: String): Boolean = try {
             SocketChannel.open(StandardProtocolFamily.UNIX).use {
                 it.connect(UnixDomainSocketAddress.of(File(dir, "window.sock").toPath()))
-                it.write(ByteBuffer.wrap("$SHOW\n".toByteArray()))
+                it.write(ByteBuffer.wrap("$request\n".toByteArray()))
             }
             true
         } catch (e: IOException) {
             false
         }
+
+        /** Asks the running UI to show its window; false when none answers. */
+        fun askToShow(dir: File): Boolean = tell(dir, SHOW)
     }
 }

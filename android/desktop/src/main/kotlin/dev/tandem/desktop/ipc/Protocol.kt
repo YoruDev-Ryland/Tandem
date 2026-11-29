@@ -32,6 +32,8 @@ sealed interface IpcRequest {
     /** In the protocol, answered `not_supported` until a handler is registered on the server. */
     @Serializable @SerialName("checkUpdate") data object CheckUpdate : IpcRequest
     @Serializable @SerialName("uninstall") data object Uninstall : IpcRequest
+    /** Exit (no reply): an upgrade without systemd restarts the service this way. Additive. */
+    @Serializable @SerialName("shutdown") data object Shutdown : IpcRequest
 }
 
 /** What the service says to the tray and window. */

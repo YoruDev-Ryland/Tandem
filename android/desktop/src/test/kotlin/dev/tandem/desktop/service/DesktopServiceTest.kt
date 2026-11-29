@@ -200,6 +200,8 @@ class DesktopServiceTest {
     }
 
     @Test fun `not signed in at start notifies once and runs no session`() = runTest {
+        // A PC that was signed in before (and lost it without the user signing out).
+        File(paths.state, "signed-in").apply { parentFile.mkdirs(); writeText("1") }
         val s = service()
         backgroundScope.launch { s.run() }
         testScheduler.advanceTimeBy(10 * 60_000)
@@ -208,6 +210,33 @@ class DesktopServiceTest {
         s.awaitNotices()
         assertEquals(listOf(SIGNED_OUT_TITLE), notices.map { it.title })
         assertEquals(0, requests.size)
+    }
+
+    @Test fun `a PC that was never signed in gets no signed-out notice`() = runTest {
+        // First run and setup: the in-process service, then the installed one (a new process) before SetCredentials.
+        for (i in 1..2) {
+            val s = service()
+            val job = backgroundScope.launch { s.run() }
+            testScheduler.advanceTimeBy(60_000)
+            drain()
+            s.awaitNotices()
+            job.cancel()
+        }
+        assertEquals(emptyList<String>(), notices.map { it.title })
+    }
+
+    @Test fun `a sign-in marks the PC, and a sign-out the user made unmarks it across restarts`() = runTest {
+        val s = service()
+        s.setCredentials(url(), "k", "Desk")
+        assertTrue(File(paths.state, "signed-in").exists())
+        s.signOut()
+        assertFalse(File(paths.state, "signed-in").exists())
+        val again = service()
+        backgroundScope.launch { again.run() }
+        testScheduler.advanceTimeBy(60_000)
+        drain()
+        again.awaitNotices()
+        assertEquals(emptyList<String>(), notices.map { it.title })
     }
 
     @Test fun `recent shows uploads and writes, newest first`() = runTest {

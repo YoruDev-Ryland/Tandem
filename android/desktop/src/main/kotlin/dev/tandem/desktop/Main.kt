@@ -10,11 +10,11 @@ import androidx.compose.ui.window.application
 import dev.tandem.app.api.ApiClient
 import dev.tandem.desktop.fs.LinuxFs
 import dev.tandem.desktop.install.Installer
-import dev.tandem.desktop.install.Launch
+import dev.tandem.desktop.install.FirstRunService
+import dev.tandem.desktop.install.UiStart
 import dev.tandem.desktop.install.ProcessLock
 import dev.tandem.desktop.install.Stale
 import dev.tandem.desktop.install.UiInstance
-import dev.tandem.desktop.install.launchDecision
 import dev.tandem.desktop.install.registerInstallHandlers
 import dev.tandem.desktop.install.runCommand
 import dev.tandem.desktop.install.spawnDetached
@@ -40,18 +40,14 @@ import java.io.IOException
 import kotlin.system.exitProcess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** The app's version: the launcher's -Dtandem.version, else the jar manifest's, else "dev". */
 fun tandemVersion(): String =
@@ -100,7 +96,7 @@ private fun serviceLock(paths: DesktopPaths) = File(paths.runtime, "service.lock
 /** `$APPIMAGE`: the AppImage this process runs from, or null (a dev run). */
 private fun appImage(): File? = System.getenv("APPIMAGE")?.takeIf { it.startsWith("/") }?.let(::File)?.takeIf { it.isFile }
 
-private fun installer(paths: DesktopPaths) = Installer(paths.home, appImage(), ::runCommand, paths)
+private fun installer(paths: DesktopPaths) = Installer(paths.home, appImage(), ::runCommand, paths, log = ::log)
 
 /**
  * One service per user: runs [body] while holding [lockFile]; when another process holds it, logs and returns 0
@@ -160,43 +156,17 @@ private fun ui(trayOnly: Boolean) {
     val installer = installer(paths)
     val appImage = appImage()
     val showRequests = MutableStateFlow(0)
-    var instance = UiInstance.claim(paths.runtime) { showRequests.update { it + 1 } }
-    if (instance == null) {
-        // One UI per user: the running one shows its window (an autostart duplicate just leaves).
-        if (!trayOnly && !UiInstance.askToShow(paths.runtime)) log("another Tandem window is starting")
-        return
-    }
-
-    fun handOver(exe: File, tray: Boolean) {
-        instance?.close(); instance = null
-        spawnDetached(listOf(exe.path, "ui") + if (tray) listOf("--tray") else emptyList())
-    }
-
-    when (val d = launchDecision(appImage, installer.installed, installer::installedVersion, tandemVersion())) {
-        Launch.OpenInstalled -> { handOver(installer.installed, trayOnly); return }
-        is Launch.OfferUpgrade -> {
-            var handed = false
-            runUpgradePrompt(d.version, installer.installedVersion(), PortalTheme(),
-                onUpdate = {
-                    try {
-                        installer.upgradeFrom(appImage!!)
-                        installer.restartService(serviceLock(paths))
-                        handOver(installer.installed, false); handed = true
-                        null
-                    } catch (e: Exception) {
-                        "The update failed (${e.message ?: e.javaClass.simpleName}). The installed copy is unchanged."
-                    }
-                },
-                onOpenInstalled = { handOver(installer.installed, false); handed = true })
-            if (!handed) instance?.close()
-            exitProcess(0)
-        }
-        Launch.RunHere -> {}
-    }
+    val relaunchRequests = MutableStateFlow(0)
+    val start = UiStart(paths.runtime, installer, appImage, tandemVersion(), serviceLock(paths), log = ::log,
+        prompt = { version, installedVersion, update, keep ->
+            runUpgradePrompt(version, installedVersion, PortalTheme(), onUpdate = update, onOpenInstalled = keep)
+        })
+    var instance: UiInstance? = start.start(trayOnly, onRelaunch = { relaunchRequests.update { it + 1 } }, onShow = { showRequests.update { it + 1 } })
+        ?: exitProcess(0)
 
     // Not installed yet: run from this AppImage for setup (or reinstall quietly for a PC that is signed in).
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    var firstRunService: Job? = null
+    val firstRun = FirstRunService({ scope.launch { runService(serviceLock(paths), ::log) { serve(paths, ::log, stop = {}) } } })
     if (!installer.isInstalled()) {
         val signedIn = File(paths.state, "device.key").isFile
         if (signedIn && appImage != null) {
@@ -205,9 +175,7 @@ private fun ui(trayOnly: Boolean) {
                 .onFailure { log("couldn't reinstall Tandem (${it.message})") }
         } else {
             // A service inside this process until setup's Finish installs the real one.
-            firstRunService = scope.launch {
-                runService(serviceLock(paths), ::log) { serve(paths, ::log, stop = {}) }
-            }
+            firstRun.start()
         }
     }
 
@@ -215,17 +183,8 @@ private fun ui(trayOnly: Boolean) {
     val env = WindowEnv(
         onFinish = { choices ->
             if (appImage == null) { log("not running from an AppImage: nothing installed"); return@WindowEnv }
-            val temp = firstRunService
             runBlocking {
-                if (temp != null) {
-                    // Let the installed service take over: stop ours first (it holds the lock and the socket).
-                    temp.cancelAndJoin()
-                    firstRunService = null
-                    withTimeoutOrNull(5_000) { client.connected.first { !it } }
-                }
-                withContext(Dispatchers.IO) { installer.install(choices.startAtLogin, choices.trayIcon, choices.menuEntry) }
-                withTimeoutOrNull(30_000) { client.connected.first { it } }
-                    ?: throw IOException("the background service didn't start")
+                firstRun.finish(client.connected) { installer.install(choices.startAtLogin, choices.trayIcon, choices.menuEntry) }
             }
         },
     )
@@ -249,6 +208,20 @@ private fun ui(trayOnly: Boolean) {
         LaunchedEffect(windowOpen, trayVisible, trayOn) {
             if (!windowOpen && (!trayVisible || !trayOn)) { delay(if (trayOn) 5_000 else 0); exitApplication() }
         }
+        // Start the installed copy in the same mode and leave (it takes over the single-UI lock).
+        suspend fun relaunch() {
+            instance?.close(); instance = null
+            withContext(Dispatchers.IO) {
+                ProcessBuilder(listOf(installer.installed.path, "ui") + if (windowOpen) emptyList() else listOf("--tray"))
+                    .also { it.environment()["TANDEM_RELAUNCHED"] = "1" }
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            }
+            exitApplication()
+        }
+        // A newer download upgraded the installed copy: this (older) UI restarts from it.
+        LaunchedEffect(Unit) {
+            relaunchRequests.collect { if (it > 0 && installer.isInstalled()) { quietUntil = System.currentTimeMillis() + 120_000; relaunch() } }
+        }
         // A protocol mismatch: the older side restarts, once (the window says "Tandem was updated, restarting").
         LaunchedEffect(protocol) {
             val p = protocol ?: return@LaunchedEffect
@@ -257,13 +230,7 @@ private fun ui(trayOnly: Boolean) {
                 Stale.Ui -> if (installer.isInstalled()) {
                     quietUntil = System.currentTimeMillis() + 120_000
                     delay(1_500)
-                    instance?.close(); instance = null
-                    withContext(Dispatchers.IO) {
-                        ProcessBuilder(listOf(installer.installed.path, "ui") + if (windowOpen) emptyList() else listOf("--tray"))
-                            .also { it.environment()["TANDEM_RELAUNCHED"] = "1" }
-                            .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start()
-                    }
-                    exitApplication()
+                    relaunch()
                 }
                 Stale.Service -> {
                     quietUntil = System.currentTimeMillis() + 120_000
