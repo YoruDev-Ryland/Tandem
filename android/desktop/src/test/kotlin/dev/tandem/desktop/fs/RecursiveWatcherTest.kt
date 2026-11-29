@@ -48,4 +48,16 @@ class RecursiveWatcherTest {
             assertTrue(seen.toString(), seen.isEmpty())
         }
     }
+
+    @Test fun `rescan after an overflow registers folders whose create events were lost`() {
+        val seen = CopyOnWriteArrayList<String>()
+        RecursiveWatcher { seen += it }.use { w ->
+            w.watch(listOf(tmp.root.path))
+            w.unwatchAll()                       // as if the ENTRY_CREATE events were never delivered
+            val sub = File(tmp.root, "N/T").also { it.mkdirs() }
+            w.rescanForTest(tmp.root.path)
+            File(sub, "f").writeText("x")
+            assertTrue(seen.toString(), await { sub.path in seen })
+        }
+    }
 }

@@ -81,6 +81,20 @@ class RecursiveWatcher(private val onChanged: (dir: String) -> Unit) : AutoClose
         } catch (_: IOException) { tree.removeSubtree(p); true }   // gone already: keep walking siblings
     }
 
+    private fun rescanAfterOverflow(ws: WatchService, key: WatchKey, dir: Path) {
+        synchronized(lock) {
+            if (!closed && service === ws && keys.containsKey(key)) registerTree(ws, dir)
+        }
+    }
+
+    /** Test hook: the overflow rescan of [dir]'s subtree. */
+    internal fun rescanForTest(dir: String) {
+        synchronized(lock) {
+            val ws = service ?: return
+            if (!closed) registerTree(ws, Path.of(dir))
+        }
+    }
+
     private fun loop(ws: WatchService) {
         while (true) {
             val key = try { ws.take() } catch (_: ClosedWatchServiceException) { return } catch (_: InterruptedException) { return }
@@ -96,8 +110,9 @@ class RecursiveWatcher(private val onChanged: (dir: String) -> Unit) : AutoClose
                         }
                     }
                 }
+                // Lost events may have hidden new subfolders: register whatever is unregistered below this dir.
+                if (overflow) rescanAfterOverflow(ws, key, dir)
                 runCatching { onChanged(dir.toString()) }
-                if (overflow) Unit
             }
             if (!key.reset()) synchronized(lock) {
                 keys.remove(key)?.let { tree.removeSubtree(it.toString()) }
