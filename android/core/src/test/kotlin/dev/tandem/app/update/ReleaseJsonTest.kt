@@ -9,7 +9,7 @@ private const val APK_URL = "https://github.com/YoruDev-Ryland/Tandem/releases/d
 private const val SHA_URL = "https://github.com/YoruDev-Ryland/Tandem/releases/download/v0.3.0/tandem.apk.sha256"
 
 /** A release as GitHub's /releases/latest returns it, trimmed to the fields that matter plus a few that don't. */
-internal fun releaseJson(
+fun releaseJson(
     tag: String = "v0.3.0",
     assets: String = """
         {"name": "tandem.apk", "size": 12345678, "browser_download_url": "$APK_URL", "content_type": "application/vnd.android.package-archive"},

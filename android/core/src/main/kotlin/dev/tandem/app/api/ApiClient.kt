@@ -251,7 +251,7 @@ private fun query(vararg params: Pair<String, Any?>): String =
 private const val UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
 
 /** Percent-encodes like JavaScript's encodeURIComponent (UTF-8; leaves A-Z a-z 0-9 - _ . ! ~ * ' ( )). */
-internal fun encodeSegment(s: String): String = buildString {
+fun encodeSegment(s: String): String = buildString {
     for (b in s.toByteArray(Charsets.UTF_8)) {
         val c = (b.toInt() and 0xFF)
         if (c < 128 && UNRESERVED.indexOf(c.toChar()) >= 0) append(c.toChar())
@@ -260,4 +260,4 @@ internal fun encodeSegment(s: String): String = buildString {
 }
 
 /** A game key as URL path: each segment encoded, '/' kept as the separator (the web client's encodeKey). */
-internal fun encodeKey(key: String): String = key.split('/').joinToString("/") { encodeSegment(it) }
+fun encodeKey(key: String): String = key.split('/').joinToString("/") { encodeSegment(it) }

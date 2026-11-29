@@ -14,8 +14,6 @@ import rikka.shizuku.Shizuku
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-enum class ShizukuState { NotRunning, NoPermission, Ready }
-
 class ShizukuGate(private val context: Context) {
     private val _state = MutableStateFlow(ShizukuState.NotRunning)
     val state: StateFlow<ShizukuState> = _state

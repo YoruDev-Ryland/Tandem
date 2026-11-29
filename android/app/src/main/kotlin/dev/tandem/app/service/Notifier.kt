@@ -91,7 +91,7 @@ class Notifier(context: Context, private val serverUrl: () -> String? = { null }
     fun conflict(c: SyncConflict) {
         val what = when {
             c.kind == null -> "${c.emulatorName} settings"
-            else -> "${c.emulatorName} ${c.kind.name.lowercase()} for ${c.displayName ?: c.gameKey}" +
+            else -> "${c.emulatorName} ${c.kind!!.name.lowercase()} for ${c.displayName ?: c.gameKey}" +
                 (if (c.slot.isNotEmpty()) " (slot ${c.slot})" else "")
         }
         val next = if (c.kind == null) " Choose one on the web's Configs page." else ""
