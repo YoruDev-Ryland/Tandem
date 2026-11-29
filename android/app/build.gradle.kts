@@ -102,8 +102,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 
-    // A few helpers in :core's tests (DeliveryApplierTest.FakeApi, releaseJson) are reused here.
-    testImplementation(files(rootProject.file("core/build/libs/core-tests.jar")).builtBy(":core:testJar"))
+    testImplementation(testFixtures(project(":core")))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")

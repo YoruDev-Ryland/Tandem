@@ -6,7 +6,7 @@ import dev.tandem.app.model.*
 import dev.tandem.app.modules.*
 import dev.tandem.app.sync.DeliveryApplier
 import dev.tandem.app.sync.DeliveryApplierOptions
-import dev.tandem.app.sync.DeliveryApplierTest
+import dev.tandem.app.sync.FakeApi
 import dev.tandem.app.sync.ItemState
 import dev.tandem.app.sync.LocalBackups
 import dev.tandem.app.sync.StateStore
@@ -50,7 +50,7 @@ class WaitingDeliveriesTest {
             "$root/saves/$gameKey"
     }
 
-    private val api = DeliveryApplierTest.FakeApi()
+    private val api = FakeApi()
     private val root by lazy { tmp.newFolder("emu").path }
     private val store by lazy { StateStore(File(tmp.root, "state.json")) }
     private val none = DeviceSettings(emptyList(), emptyMap())

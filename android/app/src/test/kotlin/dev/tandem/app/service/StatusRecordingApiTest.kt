@@ -1,7 +1,7 @@
 package dev.tandem.app.service
 
 import dev.tandem.app.model.DeviceStatusRequest
-import dev.tandem.app.sync.DeliveryApplierTest
+import dev.tandem.app.sync.FakeApi
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,7 +17,7 @@ class StatusRecordingApiTest {
     @Test fun records_accepted_status_of_the_live_session() = runBlocking {
         val flows = SessionFlows()
         val recorded = mutableListOf<DeviceStatusRequest>()
-        val api = StatusRecordingApi(DeliveryApplierTest.FakeApi(), flows, flows.begin()) { recorded += it }
+        val api = StatusRecordingApi(FakeApi(), flows, flows.begin()) { recorded += it }
         api.putStatus(req)
         api.putStatus(req, callTimeoutMillis = 10_000)
         assertEquals(listOf(req, req), recorded)
@@ -26,7 +26,7 @@ class StatusRecordingApiTest {
     @Test(timeout = 10_000L) fun a_put_returning_after_session_end_is_not_recorded() = runBlocking {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val slow = object : dev.tandem.app.api.Api by DeliveryApplierTest.FakeApi() {
+        val slow = object : dev.tandem.app.api.Api by FakeApi() {
             override suspend fun putStatus(req: DeviceStatusRequest) { entered.countDown(); release.await() }
             override suspend fun putStatus(req: DeviceStatusRequest, callTimeoutMillis: Long) = putStatus(req)
         }
