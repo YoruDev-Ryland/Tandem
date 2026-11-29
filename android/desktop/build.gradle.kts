@@ -32,6 +32,26 @@ tasks.jar {
 compose.desktop {
     application {
         mainClass = "dev.tandem.desktop.MainKt"
+        // Baked into the launcher's config: `--version` prints it, and the updater compares it to the release name.
         jvmArgs += "-Dtandem.version=${project.version}"
+        // The updater verifies the whole AppImage in memory (capped at 256 MB); never let a small default starve it.
+        jvmArgs += "-Xmx768m"
+
+        // The AppImage (packaging/build-appimage.sh) wraps createReleaseDistributable's app image: bin/Tandem and a
+        // jlinked Java 21 runtime with only these modules.
+        nativeDistributions {
+            packageName = "Tandem"
+            // jpackage only takes numbers: 1.2.3-rc1 becomes 1.2.3 here (the app's own version is the full one above).
+            packageVersion = project.version.toString().substringBefore('-').substringBefore('+')
+            modules(
+                "java.instrument",      // suggestRuntimeModules (kotlinx coroutines' agent hooks)
+                "java.naming",          // javax.naming (jdk.security.auth needs it too)
+                "jdk.crypto.ec",        // TLS with EC keys to GitHub and the server
+                "jdk.security.auth",    // dbus-java's UnixSystem (the uid for the session bus)
+                "jdk.unsupported",      // sun.misc.Unsafe (Compose, coroutines, okio)
+            )
+        }
+        // No ProGuard: dbus-java and kotlinx.serialization rely on reflection it would strip; size isn't worth that risk.
+        buildTypes.release.proguard { isEnabled = false }
     }
 }
