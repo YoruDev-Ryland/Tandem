@@ -16,6 +16,7 @@ import dev.tandem.desktop.install.UiStart
 import dev.tandem.desktop.install.ProcessLock
 import dev.tandem.desktop.install.Stale
 import dev.tandem.desktop.install.UiInstance
+import dev.tandem.desktop.install.UiLog
 import dev.tandem.desktop.install.registerInstallHandlers
 import dev.tandem.desktop.install.runCommand
 import dev.tandem.desktop.install.handsOverAfterSetup
@@ -32,6 +33,7 @@ import dev.tandem.desktop.service.Notice
 import dev.tandem.desktop.service.readJson
 import dev.tandem.desktop.ipc.prepareSocketDir
 import dev.tandem.desktop.tray.Tray
+import dev.tandem.desktop.tray.SniTraySurfaces
 import dev.tandem.desktop.ui.PortalTheme
 import dev.tandem.desktop.ui.TandemWindow
 import dev.tandem.desktop.ui.WindowEnv
@@ -103,7 +105,10 @@ fun main(args: Array<String>) {
     }
 }
 
-private fun log(s: String) = System.err.println(s)
+/** The window process also writes [uiLog] (opened by [ui]); the service logs to stderr only (the journal has it). */
+@Volatile private var uiLog: UiLog? = null
+
+private fun log(s: String) { System.err.println(s); uiLog?.line(s) }
 
 /**
  * The service's exit code from [body]; an exception that escapes it is logged and becomes 1, so the caller exits at
@@ -197,6 +202,8 @@ private fun uiCommand(installer: Installer, tray: Boolean = false): List<String>
 
 private fun ui(trayOnly: Boolean) {
     val paths = DesktopPaths.fromEnv()
+    uiLog = UiLog.open(File(paths.state, "ui.log"))
+    log("Tandem ${tandemVersion()} window starting${if (trayOnly) " (tray only)" else ""}")
     val installer = installer(paths)
     val appImage = appImage()
     val showRequests = MutableStateFlow(0)
@@ -217,6 +224,7 @@ private fun ui(trayOnly: Boolean) {
         if (signedIn && appImage != null) {
             val s = readJson(File(paths.state, "settings.json"), DesktopSettings.serializer()) ?: DesktopSettings()
             runCatching { installer.install(s.startAtLogin, s.trayIcon, menuEntry = true) }
+                .onSuccess { if (handsOverAfterSetup(appImage, installer.installed)) relaunchRequests.update { it + 1 } }
                 .onFailure { log("couldn't reinstall Tandem (${it.message})") }
         } else {
             // A service inside this process until setup's Finish installs the real one.
@@ -244,7 +252,7 @@ private fun ui(trayOnly: Boolean) {
         var windowOpen by remember { mutableStateOf(!trayOnly) }
         var toFront by remember { mutableStateOf(0) }
         var trayOn by remember { mutableStateOf(true) }
-        val tray = remember { Tray(client, XdgOpen(::log), openWindow = { showRequests.update { it + 1 } }, log = ::log) }
+        val tray = remember { Tray(client, XdgOpen(::log), openWindow = { showRequests.update { it + 1 } }, surfaces = SniTraySurfaces(log = ::log), log = ::log) }
         val trayVisible by tray.visible.collectAsState()
         val protocol by client.serverProtocol.collectAsState()
 

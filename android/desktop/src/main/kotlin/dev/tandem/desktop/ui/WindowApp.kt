@@ -320,7 +320,7 @@ fun TandemWindow(client: IpcClient, env: WindowEnv, onCloseRequest: () -> Unit, 
             override suspend fun call(r: IpcRequest): IpcMessage? = client.call(r)
         }
     }
-    Window(onCloseRequest = onCloseRequest, visible = visible, title = title,
+    Window(onCloseRequest = onCloseRequest, visible = visible, title = title, icon = rememberAppIcon(),
         state = rememberWindowState(width = 640.dp, height = 720.dp)) {
         // A second `tandem ui` or the tray asked for the window: bring it up.
         LaunchedEffect(toFront) { if (toFront > 0) { window.toFront(); window.requestFocus() } }

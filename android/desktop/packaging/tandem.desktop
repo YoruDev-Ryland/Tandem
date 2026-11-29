@@ -3,6 +3,6 @@ Type=Application
 Name=Tandem
 Comment=Sync emulator saves
 Exec=Tandem ui
-Icon=tandem
+Icon=dev.tandem.Tandem
 Terminal=false
 Categories=Utility;Game;

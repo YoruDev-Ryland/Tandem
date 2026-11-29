@@ -58,7 +58,7 @@ fun UpgradePrompt(version: String, installedVersion: String?, onUpdate: () -> St
 fun runUpgradePrompt(version: String, installedVersion: String?, theme: SystemTheme, onUpdate: () -> String?, onOpenInstalled: () -> Unit) =
     application(exitProcessOnExit = false) {
         val dark by rememberSystemDark(theme)
-        Window(onCloseRequest = ::exitApplication, title = "Tandem", state = rememberWindowState(width = 560.dp, height = 300.dp)) {
+        Window(onCloseRequest = ::exitApplication, title = "Tandem", icon = rememberAppIcon(), state = rememberWindowState(width = 560.dp, height = 300.dp)) {
             TandemTheme(dark) {
                 UpgradePrompt(version, installedVersion, onUpdate, onOpenInstalled = { onOpenInstalled(); exitApplication() },
                     onDone = ::exitApplication)

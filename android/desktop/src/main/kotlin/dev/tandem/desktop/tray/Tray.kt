@@ -310,6 +310,7 @@ internal class SniTray(
             }
             conn.getRemoteObject(WATCHER, "/StatusNotifierWatcher", StatusNotifierWatcher::class.java)
                 .RegisterStatusNotifierItem(busName)
+            log("tray: icon up ($busName)")
             told = false
         } catch (e: Exception) {
             if (!told) log("tray: couldn't register with the tray host (${e.javaClass.simpleName}: ${e.message})")

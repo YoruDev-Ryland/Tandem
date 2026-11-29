@@ -96,8 +96,8 @@ exec "$HERE/bin/Tandem" "$@"
 EOF
 chmod 755 "$appdir/AppRun"
 cp "$here/tandem.desktop" "$appdir/tandem.desktop"
-cp "$here/tandem.png" "$appdir/tandem.png"
-ln -s tandem.png "$appdir/.DirIcon"
+cp "$here/dev.tandem.Tandem.png" "$appdir/dev.tandem.Tandem.png"
+ln -s dev.tandem.Tandem.png "$appdir/.DirIcon"
 
 # 4. Pack. appimagetool is itself an AppImage: extract-and-run needs no FUSE (CI runners have none).
 rm -f "$out" "$out.part"

@@ -46,10 +46,13 @@ class InstallerTest {
     private val trayEntry get() = File(home, ".config/autostart/tandem-tray.desktop")
     private val serviceEntry get() = File(home, ".config/autostart/tandem-service.desktop")
     private val menuEntry get() = File(home, ".local/share/applications/tandem.desktop")
-    private val icon get() = File(home, ".local/share/icons/hicolor/256x256/apps/tandem.png")
+    private val icon get() = File(home, ".local/share/icons/hicolor/scalable/apps/dev.tandem.Tandem.svg")
+    private val oldIcon get() = File(home, ".local/share/icons/hicolor/256x256/apps/tandem.png")
 
     @Test fun `install writes unit, desktop entries and icon`() {
+        oldIcon.apply { parentFile.mkdirs(); writeText("an earlier build's icon") }
         installer().install(startAtLogin = true, tray = true, menuEntry = true)
+        assertFalse("the earlier build's icon is gone", oldIcon.exists())
 
         assertEquals("appimage v1", installed.readText())
         assertTrue(PosixFilePermission.OWNER_EXECUTE in Files.getPosixFilePermissions(installed.toPath()))
@@ -61,12 +64,14 @@ class InstallerTest {
         assertTrue(tray, tray.contains("Exec=${installed.path} ui --tray\n"))
         val menu = menuEntry.readText()
         for (line in listOf("[Desktop Entry]", "Type=Application", "Name=Tandem", "Comment=Sync emulator saves",
-            "Exec=${installed.path} ui", "Icon=tandem", "Categories=Utility;Game;", "Terminal=false")) {
+            "Exec=${installed.path} ui", "Icon=dev.tandem.Tandem", "Categories=Utility;Game;", "Terminal=false")) {
             assertTrue("$line in\n$menu", menu.lines().contains(line))
         }
-        val png = ImageIO.read(icon)
-        assertEquals(256, png.width)
-        assertEquals(256, png.height)
+        // The brand mark (a filled block beside an outlined one), under a name no icon theme ships: "tandem" is
+        // taken by another app's icon in some themes, which then shows instead of ours.
+        val svg = icon.readText()
+        assertEquals(String(Installer::class.java.getResourceAsStream("/tandem.svg")!!.readBytes()), svg)
+        assertTrue(svg, svg.contains("fill-rule=\"evenodd\""))
         assertFalse(serviceEntry.exists())
         assertEquals(listOf(
             listOf("systemctl", "--user", "daemon-reload"),
@@ -169,8 +174,10 @@ class InstallerTest {
         val i = installer()
         i.install(startAtLogin = true, tray = true, menuEntry = true)
         ran.clear()
+        oldIcon.apply { parentFile.mkdirs(); writeText("an earlier build's icon") }
 
         val kept = i.uninstall()
+        assertFalse("the earlier build's icon is gone", oldIcon.exists())
 
         assertEquals(listOf(p.state, File(p.data, "backups")), kept)
         for (f in listOf(installed, unit, trayEntry, serviceEntry, menuEntry, icon)) assertFalse("$f is gone", f.exists())

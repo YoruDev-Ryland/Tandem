@@ -1,18 +1,12 @@
 package dev.tandem.desktop.install
 
 import dev.tandem.desktop.service.DesktopPaths
-import dev.tandem.desktop.tray.IconPalette
-import dev.tandem.desktop.tray.TrayIcon
-import dev.tandem.desktop.tray.renderIcon
-import java.awt.image.BufferedImage
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.concurrent.TimeUnit
-import javax.imageio.ImageIO
 
 /** How the service starts: a systemd user unit, or (no working systemd) an autostart entry. */
 enum class ServiceMode { Systemd, Autostart }
@@ -71,7 +65,9 @@ class Installer(
     val trayEntry = File(configHome, "autostart/tandem-tray.desktop")
     val serviceEntry = File(configHome, "autostart/tandem-service.desktop")
     val menuEntry = File(dataHome, "applications/tandem.desktop")
-    val icon = File(dataHome, "icons/hicolor/256x256/apps/tandem.png")
+    val icon = File(dataHome, "icons/hicolor/scalable/apps/$ICON_NAME.svg")
+    /** Where 0.2.0's pre-release builds put a PNG icon named "tandem"; removed whenever the icon is written. */
+    private val oldIcon = File(dataHome, "icons/hicolor/256x256/apps/tandem.png")
 
     /** True once [install] has put the AppImage in place. */
     fun isInstalled(): Boolean = installed.isFile
@@ -86,7 +82,8 @@ class Installer(
     fun install(startAtLogin: Boolean, tray: Boolean, menuEntry: Boolean): ServiceMode {
         val from = appImage ?: throw IOException("Tandem isn't running from its AppImage, so there's nothing to install")
         copyIn(from)
-        writeAtomic(icon, appIconPng())
+        writeAtomic(icon, appIconSvg())
+        Files.deleteIfExists(oldIcon.toPath())
         writeOrRemove(this.menuEntry, menuEntry) { desktopEntry("ui") }
         writeOrRemove(trayEntry, tray) { desktopEntry("ui --tray", autostart = true) }
         return startService(startAtLogin)
@@ -99,7 +96,8 @@ class Installer(
      */
     fun upgradeFrom(newer: File, move: Boolean = false) {
         if (move) moveIn(newer) else copyIn(newer)
-        writeAtomic(icon, appIconPng())
+        writeAtomic(icon, appIconSvg())
+        Files.deleteIfExists(oldIcon.toPath())
         if (menuEntry.exists()) writeAtomic(menuEntry, desktopEntry("ui").toByteArray())
         if (trayEntry.exists()) writeAtomic(trayEntry, desktopEntry("ui --tray", autostart = true).toByteArray())
         if (serviceEntry.exists()) writeAtomic(serviceEntry, desktopEntry("service", autostart = true).toByteArray())
@@ -189,7 +187,7 @@ class Installer(
         if (hadUnit) {
             if (stopNow) systemctl("disable", "--now", "tandem") else systemctl("disable", "tandem")
         }
-        for (f in listOf(unit, trayEntry, serviceEntry, menuEntry, icon, installed)) Files.deleteIfExists(f.toPath())
+        for (f in listOf(unit, trayEntry, serviceEntry, menuEntry, icon, oldIcon, installed)) Files.deleteIfExists(f.toPath())
         // The updater's downloads and notes, and the sync cache: Tandem's own, nothing a user keeps.
         installed.parentFile.listFiles()?.filter { it.name.startsWith(".tandem-update-") }?.forEach { it.delete() }
         Files.deleteIfExists(File(paths.state, "update.json").toPath())
@@ -285,7 +283,7 @@ class Installer(
         append("Name=Tandem\n")
         append("Comment=Sync emulator saves\n")
         append("Exec=${desktopExecArg(installed.path)} $args\n")
-        append("Icon=tandem\n")
+        append("Icon=$ICON_NAME\n")
         append("Categories=Utility;Game;\n")
         append("Terminal=false\n")
         if (autostart) append("NoDisplay=true\nX-GNOME-Autostart-enabled=true\n")
@@ -353,14 +351,14 @@ internal fun writeAtomic(f: File, bytes: ByteArray) {
     }
 }
 
-/** The app icon: the tray's two-block mark (synced) in ink on the app's dark background, 256 px. */
-fun appIconPng(size: Int = 256): ByteArray {
-    val bg = 0xFF121212.toInt()
-    val px = renderIcon(TrayIcon.Synced, size, IconPalette.Dark)
-    val img = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
-    for (i in px.indices) img.setRGB(i % size, i / size, if (px[i] ushr 24 == 0) bg else px[i])
-    return ByteArrayOutputStream().also { ImageIO.write(img, "png", it) }.toByteArray()
-}
+/**
+ * The app icon's name: reverse-DNS, because some icon themes ship a "tandem" icon (another app's) that would win over
+ * ours in the hicolor fallback.
+ */
+const val ICON_NAME = "dev.tandem.Tandem"
+
+/** The app icon: the Tandem mark (a filled block beside an outlined one), as on Android and the web. */
+fun appIconSvg(): ByteArray = Installer::class.java.getResourceAsStream("/tandem.svg")!!.use { it.readBytes() }
 
 /** Runs [cmd], output discarded; its exit code, or 127 when it can't be started or doesn't finish in 60 s. */
 fun runCommand(cmd: List<String>): Int = try {
