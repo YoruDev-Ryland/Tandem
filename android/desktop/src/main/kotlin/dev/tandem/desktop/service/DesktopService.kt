@@ -92,6 +92,9 @@ class DesktopService(
      * the user signed out of never get it, across restarts too.
      */
     private val signedInMark = File(paths.state, "signed-in")
+    /** The Eden data folder the sync state was learnt from (eden-root): a switch forgets it first. */
+    private val edenPin = DataRootPin(File(paths.state, "eden-root"), forget = { store.queueForget(listOf(EDEN)) },
+        restart = ::reload, log = { log(it) })
 
     /** autoApply lives in state.json (the session reads it there); the rest in settings.json. */
     @Volatile private var settings: DesktopSettings =
@@ -133,7 +136,8 @@ class DesktopService(
         launch { flows.running.collect { publish() } }
         launch { flows.deliveryNudges.collect { askNeedsYou() } }
         launch { needsYouAsks.collect { refreshNeedsYou() } }
-        launch { every(TICK_MS) { publish() } }   // also feeds the unreachable rule while nothing else happens
+        // Also feeds the unreachable rule while nothing else happens, and resends notices the daemon didn't take.
+        launch { every(TICK_MS) { publish(); policy.retryFailed() } }
         launch { every(NEEDS_YOU_MS) { askNeedsYou() } }
         reloads.collectLatest { supervise() }
         awaitCancellation()
@@ -196,7 +200,12 @@ class DesktopService(
         if (store.settings.autoApply != s.autoApply) store.updateSettings { it.copy(autoApply = s.autoApply) }
         settings = s
         policy.enabled = s.notifications
-        if (old.edenFolder != s.edenFolder) registry = registryFor(s)
+        if (old.edenFolder != s.edenFolder) {
+            // What this PC knew describes the old folder: the next session first-syncs the new one under server review.
+            store.queueForget(listOf(EDEN))
+            edenPin.reset()
+            registry = registryFor(s)
+        }
         // The session is built from both: a new one picks them up.
         if (old.autoApply != s.autoApply || old.edenFolder != s.edenFolder) reload()
         publish()
@@ -306,8 +315,8 @@ class DesktopService(
         return url to key
     }
 
-    private fun registryFor(s: DesktopSettings) = ModuleRegistry(listOf(EdenModule(EdenLayout.Linux(
-        paths.home.path, paths.dataHome.path, paths.configHome.path, s.edenFolder?.takeIf { it.isNotBlank() }))))
+    private fun registryFor(s: DesktopSettings) = ModuleRegistry(listOf(edenPin.guard(EdenModule(EdenLayout.Linux(
+        paths.home.path, paths.dataHome.path, paths.configHome.path, s.edenFolder?.takeIf { it.isNotBlank() })))))
 
     /** 401 device_revoked for [key]: remember it, say so once, and stop syncing until a new sign-in. */
     private fun onRevoked(key: String) {
@@ -528,5 +537,6 @@ class DesktopService(
         const val NEEDS_YOU_MS = 5 * 60_000L
         const val PAUSE_STEP_MS = 60_000L
         const val MAX_RECENT = 10
+        const val EDEN = "eden"
     }
 }

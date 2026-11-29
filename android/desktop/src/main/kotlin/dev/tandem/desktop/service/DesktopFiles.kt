@@ -1,6 +1,9 @@
 package dev.tandem.desktop.service
 
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
@@ -18,18 +21,26 @@ internal fun <T> readJson(file: File, ser: KSerializer<T>): T? =
 internal fun <T> writeJsonAtomic(file: File, ser: KSerializer<T>, v: T) =
     writeAtomic(file, desktopJson.encodeToString(ser, v).toByteArray(), private = false)
 
+/** Forces a file's bytes to the disk. */
+internal val forceToDisk: (FileChannel) -> Unit = { it.force(true) }
+
 /**
- * Writes [bytes] to [file] through `<file>.tmp` and an atomic rename. With [private] the temp file is created with
- * mode 0600 (owner read/write) in the same call, so the content is never readable by others, not even briefly.
+ * Writes [bytes] to [file] through `<file>.tmp`, [fsync] and an atomic rename, so a crash leaves the old file or the
+ * whole new one. With [private] the temp file is created with mode 0600 (owner read/write) in the same call, so the
+ * content is never readable by others, not even briefly.
  */
-internal fun writeAtomic(file: File, bytes: ByteArray, private: Boolean) {
+internal fun writeAtomic(file: File, bytes: ByteArray, private: Boolean, fsync: (FileChannel) -> Unit = forceToDisk) {
     val dir = file.absoluteFile.parentFile
     ensureDir(dir)
     val tmp = File(dir, "${file.name}.tmp").toPath()
     Files.deleteIfExists(tmp)
     if (private) Files.createFile(tmp, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
     else Files.createFile(tmp)
-    Files.newOutputStream(tmp).use { it.write(bytes); it.flush() }
+    FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.READ).use { ch ->
+        val buf = ByteBuffer.wrap(bytes)
+        while (buf.hasRemaining()) ch.write(buf)
+        fsync(ch)
+    }
     Files.move(tmp, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
 }
 
@@ -45,9 +56,9 @@ internal fun ensureDir(dir: File) {
  * The device key, in its own file with mode 0600. state.json holds only [keyId] in its place, so the sign-in, sign-out
  * and revoked bookkeeping of the shared StateStore works unchanged while the secret never lands in a 0644 file.
  */
-internal class KeyFile(private val file: File) {
+internal class KeyFile(private val file: File, private val fsync: (FileChannel) -> Unit = forceToDisk) {
     fun read(): String? = runCatching { file.readText().trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
-    fun write(key: String) = writeAtomic(file, key.toByteArray(), private = true)
+    fun write(key: String) = writeAtomic(file, key.toByteArray(), private = true, fsync = fsync)
     fun delete() { file.delete() }
 }
 

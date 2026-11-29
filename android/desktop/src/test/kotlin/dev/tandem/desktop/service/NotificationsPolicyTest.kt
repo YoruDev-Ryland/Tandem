@@ -97,11 +97,52 @@ class NotificationsPolicyTest {
         assertEquals(listOf("Metroid waits for Eden to close"), titles())
     }
 
-    @Test fun `a missing session bus is logged, never thrown`() {
+    @Test fun `a missing session bus is logged once and reported to the caller`() {
         val logs = mutableListOf<String>()
         val n = DbusNotifications(log = { logs += it }, connect = { throw DBusException("no bus") })
-        n.show(Notice("x", "t", "b"))
-        n.show(Notice("y", "t", "b"))
+        assertTrue(runCatching { n.show(Notice("x", "t", "b")) }.isFailure)
+        assertTrue(runCatching { n.show(Notice("y", "t", "b")) }.isFailure)
         assertEquals(1, logs.count { it.contains("no bus") })
+    }
+
+    /** A daemon that isn't up yet (login): the first [failures] sends fail. */
+    private class Flaky(var failures: Int) : Notifications {
+        val sent = mutableListOf<Notice>()
+        var tries = 0
+        override fun show(n: Notice) {
+            tries++
+            if (failures-- > 0) throw java.io.IOException("no notification daemon yet")
+            sent += n
+        }
+    }
+
+    @Test fun `a notice that failed to send is retried on the next tick, once shown never again`() {
+        val flaky = Flaky(failures = 1)
+        val p = NotificationPolicy(flaky)
+        p.waiting(listOf(waiting("d1", "Metroid")))
+        p.revoked()
+        assertEquals(listOf(REVOKED_TITLE), flaky.sent.map { it.title })
+        p.waiting(listOf(waiting("d1", "Metroid")))   // the same subject before the retry: not sent again yet
+        assertEquals(1, flaky.sent.size)
+        p.retryFailed()
+        assertEquals(listOf(REVOKED_TITLE, "Metroid waits for Eden to close"), flaky.sent.map { it.title })
+        p.retryFailed()
+        p.waiting(listOf(waiting("d1", "Metroid")))
+        assertEquals(2, flaky.sent.size)
+    }
+
+    @Test fun `retries are bounded and skip what no longer applies`() {
+        val flaky = Flaky(failures = 1_000)
+        val p = NotificationPolicy(flaky)
+        p.waiting(listOf(waiting("d1", "Metroid")))
+        repeat(50) { p.retryFailed() }
+        assertTrue("${flaky.tries} tries", flaky.tries in 2..11)
+        // A waiting save that was written meanwhile isn't news any more.
+        val later = Flaky(failures = 1)
+        val q = NotificationPolicy(later)
+        q.waiting(listOf(waiting("d2", "Zelda")))
+        q.waiting(emptyList())
+        q.retryFailed()
+        assertTrue(later.sent.isEmpty())
     }
 }

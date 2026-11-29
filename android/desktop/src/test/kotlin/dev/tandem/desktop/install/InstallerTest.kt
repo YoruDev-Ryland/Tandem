@@ -183,6 +183,23 @@ class InstallerTest {
         assertNull(i.installedVersion())
     }
 
+    @Test fun `uninstall removes the updater's files and the cache, never state or backups`() {
+        val p = paths()
+        val i = installer()
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        val part = File(installed.parentFile, ".tandem-update-2001.part").apply { writeText("half a download") }
+        val updateJson = File(p.state, "update.json").apply { parentFile.mkdirs(); writeText("{}") }
+        val cache = File(p.data, "cache").apply { File(this, "blobs/ab").apply { parentFile.mkdirs(); writeText("x") } }
+        val state = File(p.state, "state.json").apply { writeText("{}") }
+        val key = File(p.state, "device.key").apply { writeText("k") }
+        val backup = File(p.data, "backups/eden/save.bin").apply { parentFile.mkdirs(); writeText("old save") }
+
+        i.uninstall()
+
+        for (f in listOf(part, updateJson, cache)) assertFalse("$f is gone", f.exists())
+        for (f in listOf(state, key, backup)) assertTrue("$f stays", f.exists())
+    }
+
     @Test fun `uninstall from the service itself leaves stopping for later`() {
         val i = installer()
         i.install(startAtLogin = true, tray = true, menuEntry = true)
@@ -222,6 +239,32 @@ class InstallerTest {
         val u = unit.readText()
         assertTrue(u, u.contains("Environment=TANDEM_UPDATE_REPO=someone/fork\n"))
         assertFalse(u, u.contains("SECRET"))
+    }
+
+    @Test fun `non-default XDG folders reach the unit, so the service sees the UI's folders`() {
+        val i = Installer(home, download, run = { 0 }, paths = paths(), spawn = {}, versionOf = { null },
+            env = mapOf(
+                "XDG_DATA_HOME" to "/srv/u/data",
+                "XDG_CONFIG_HOME" to File(home, ".config").path,   // the default: no line
+                "XDG_STATE_HOME" to "/srv/u/my state",             // can't go into the unit as is: skipped
+            ))
+        i.install(startAtLogin = true, tray = false, menuEntry = false)
+        val u = unit.readText()
+        assertTrue(u, u.contains("Environment=XDG_DATA_HOME=/srv/u/data\n"))
+        assertFalse(u, u.contains("XDG_CONFIG_HOME"))
+        assertFalse(u, u.contains("XDG_STATE_HOME"))
+        val relative = Installer(home, download, run = { 0 }, paths = paths(), spawn = {}, versionOf = { null },
+            env = mapOf("XDG_DATA_HOME" to "relative/data"))
+        relative.install(startAtLogin = true, tray = false, menuEntry = false)
+        assertFalse(unit.readText().contains("XDG_DATA_HOME"))
+    }
+
+    @Test fun `the update restart exit counts as a success that restarts`() {
+        installer().install(startAtLogin = true, tray = false, menuEntry = false)
+        val u = unit.readText()
+        assertTrue(u, u.contains("Restart=on-failure\nRestartSec=5\n"))
+        assertTrue(u, u.contains("SuccessExitStatus=75\n"))
+        assertTrue(u, u.contains("RestartForceExitStatus=75\n"))
     }
 
     // ---- restarting without systemd ----
@@ -318,7 +361,8 @@ class InstallerTest {
 
     @Test fun `under the unit the service exits non-zero for systemd to restart it, without systemctl`() {
         var failing = false
-        val i = installer(systemctl = { if (failing) 1 else 0 }, env = mapOf("INVOCATION_ID" to "abc123"))
+        val i = installer(systemctl = { if (failing) 1 else 0 },
+            cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tandem.service\n")
         i.install(startAtLogin = true, tray = true, menuEntry = true)
         assertTrue(unit.exists())
         failing = true   // systemctl would fail now: it isn't called at all
@@ -334,6 +378,16 @@ class InstallerTest {
         val i = installer(cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tandem.service\n")
         i.install(startAtLogin = true, tray = true, menuEntry = true)
         assertEquals(SelfRestart.ExitForSystemd(), i.restartSelf())
+    }
+
+    @Test fun `an inherited INVOCATION_ID isn't the unit when the cgroup is another one`() {
+        // Plasma starts autostart apps as transient services: the tray and its children inherit INVOCATION_ID.
+        val i = installer(env = mapOf("INVOCATION_ID" to "abc123"),
+            cgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-tandem\\x2dtray@123.service\n")
+        i.install(startAtLogin = true, tray = true, menuEntry = true)
+        spawned.clear()
+        assertEquals(SelfRestart.ExitNow, i.restartSelf())
+        assertEquals("/bin/sh", spawned.single().first())
     }
 
     @Test fun `a unit this process doesn't run under gets a starter that waits for it to exit`() {

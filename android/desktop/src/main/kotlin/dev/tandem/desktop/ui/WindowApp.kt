@@ -290,6 +290,7 @@ private fun RemovedPage(text: String, onClose: () -> Unit) {
     }) {
         T("Tandem is uninstalled", TandemType.title, c.ink, androidx.compose.ui.Modifier.padding(horizontal = RowInset))
         Line(text, TandemType.body, c.ink2, top = 10.dp)
+        Line("This PC stays paired. Remove it in the web UI under Devices.", TandemType.body, c.ink2, top = 6.dp)
     }
 }
 

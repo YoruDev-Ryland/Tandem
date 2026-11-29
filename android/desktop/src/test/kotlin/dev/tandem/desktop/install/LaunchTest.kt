@@ -3,6 +3,7 @@ package dev.tandem.desktop.install
 import dev.tandem.desktop.Command
 import dev.tandem.desktop.parseCommand
 import dev.tandem.desktop.runService
+import dev.tandem.desktop.serviceExitCode
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -91,6 +92,30 @@ class LaunchTest {
         }
         assertFalse("nobody listens once the first has gone", UiInstance.askToShow(dir))
         UiInstance.claim(dir) {}!!.close()
+    }
+
+    @Test fun `a running ui opens a web address for the service`() {
+        val dir = File(root, "run")
+        val urls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val ui = UiInstance.claim(dir, onOpen = { urls += it }) { error("not a show") }!!
+        try {
+            val url = "https://tandem.example/games/eden/" + "0100F2C0115B6000".repeat(10) + "/conflict"
+            assertTrue(UiInstance.askToOpen(dir, url))
+            val end = System.currentTimeMillis() + 5_000
+            while (urls.isEmpty() && System.currentTimeMillis() < end) Thread.sleep(10)
+            assertEquals(listOf(url), urls)
+        } finally {
+            ui.close()
+        }
+        assertFalse(UiInstance.askToOpen(dir, "https://x"))
+    }
+
+    @Test fun `an exception escaping the service becomes exit 1, logged`() {
+        val logs = mutableListOf<String>()
+        assertEquals(1, serviceExitCode({ logs += it }) { runBlocking { throw IllegalStateException("socket bind failed") } })
+        assertTrue(logs.toString(), logs.single().contains("IllegalStateException") && logs.single().contains("socket bind failed"))
+        assertEquals(0, serviceExitCode({ logs += it }) { 0 })
+        assertEquals(1, logs.size)
     }
 
     @Test fun `the stale side of a protocol mismatch`() {

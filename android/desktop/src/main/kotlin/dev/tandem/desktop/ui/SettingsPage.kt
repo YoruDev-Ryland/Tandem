@@ -13,9 +13,13 @@ import androidx.compose.ui.unit.dp
 import dev.tandem.desktop.ipc.IpcRequest
 import dev.tandem.desktop.service.DesktopSettings
 import dev.tandem.desktop.service.ServiceState
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** Change folder picked a folder with no `nand` in it. */
+const val NO_EDEN_HERE = "No Eden data here: pick the folder that contains nand."
 
 /**
  * Settings (the setup mockup's last panel): Syncing, Emulators, Account, About. A toggle sends the whole settings
@@ -46,6 +50,7 @@ fun SettingsPage(
     var confirmSignOut by remember { mutableStateOf(false) }
     var confirmUninstall by remember { mutableStateOf(false) }
     var checked by remember { mutableStateOf(false) }
+    var folderProblem by remember { mutableStateOf<String?>(null) }
     fun set(n: DesktopSettings) = run(IpcRequest.UpdateSettings(n))
     fun onOff(b: Boolean) = if (b) "On" else "Off"
     val url = state.serverUrl
@@ -86,14 +91,18 @@ fun SettingsPage(
         val folder = eden?.folder ?: s.edenFolder
         ItemRow({
             scope.launch {
-                val picked = withContext(Dispatchers.IO) { env.picker.pick(folder) }
-                if (picked != null && picked != s.edenFolder) set(s.copy(edenFolder = picked))
+                val picked = withContext(Dispatchers.IO) { env.picker.pick(folder) } ?: return@launch
+                // Eden's data folder holds nand: anything else (nand itself, a save folder) would misplace deliveries.
+                if (!withContext(Dispatchers.IO) { File(picked, "nand").isDirectory }) { folderProblem = NO_EDEN_HERE; return@launch }
+                folderProblem = null
+                if (picked != s.edenFolder) set(s.copy(edenFolder = picked))
             }
         }) { ink ->
             T("Eden", TandemType.rowPrimary, ink.ink, Modifier.weight(1f).alignByBaseline())
             T(folder?.let { tilde(it, env.home) } ?: "not found", TandemType.mono, ink.ink3, Modifier.alignByBaseline(), maxLines = 1)
             T("Change folder", TandemType.action, ink.ink, Modifier.alignByBaseline())
         }
+        folderProblem?.let { Line(it, TandemType.body, c.fault, top = 6.dp) }
 
         SectionHead("Account")
         ItemRow({ if (confirmSignOut) { confirmSignOut = false; run(IpcRequest.SignOut) } else confirmSignOut = true }) { ink ->

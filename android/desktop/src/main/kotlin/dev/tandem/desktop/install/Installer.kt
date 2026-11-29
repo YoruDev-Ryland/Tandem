@@ -136,7 +136,7 @@ class Installer(
 
     /**
      * How the service restarts itself on the installed copy after an update; the caller acts on the answer.
-     * - Under the unit ($INVOCATION_ID set, or this process in tandem.service's cgroup): [SelfRestart.ExitForSystemd].
+     * - Under the unit (this process in tandem.service's cgroup): [SelfRestart.ExitForSystemd].
      *   No systemctl: a starter would die with the unit's cgroup, and exit 0 would leave the unit stopped.
      * - Otherwise: a small shell that waits for this process to exit, then starts the installed service
      *   ([SelfRestart.ExitNow]).
@@ -154,8 +154,11 @@ class Installer(
         }
     }
 
-    private fun underUnit(): Boolean =
-        !env["INVOCATION_ID"].isNullOrBlank() || selfCgroup()?.lineSequence()?.any { it.endsWith("/tandem.service") } == true
+    /**
+     * By the cgroup only: $INVOCATION_ID is inherited (Plasma starts autostart apps as transient services, so the tray
+     * and what it starts have one), and a service started that way would exit for a restart nobody makes.
+     */
+    private fun underUnit(): Boolean = selfCgroup()?.lineSequence()?.any { it.trimEnd().endsWith("/tandem.service") } == true
 
     private fun awaitFree(lock: File) {
         val end = System.currentTimeMillis() + stopWaitMillis
@@ -177,8 +180,8 @@ class Installer(
     }
 
     /**
-     * Removes the unit, the entries, the icon and the installed copy; keeps state and backups and returns where they
-     * are. [stopNow] false (the service uninstalling itself) only disables the unit: the caller stops it once its
+     * Removes the unit, the entries, the icon, the installed copy, the updater's downloads and update.json, and the
+     * sync cache; keeps state (state.json, device.key) and backups and returns where they are. [stopNow] false (the service uninstalling itself) only disables the unit: the caller stops it once its
      * reply is out.
      */
     fun uninstall(stopNow: Boolean = true): List<File> {
@@ -187,6 +190,10 @@ class Installer(
             if (stopNow) systemctl("disable", "--now", "tandem") else systemctl("disable", "tandem")
         }
         for (f in listOf(unit, trayEntry, serviceEntry, menuEntry, icon, installed)) Files.deleteIfExists(f.toPath())
+        // The updater's downloads and notes, and the sync cache: Tandem's own, nothing a user keeps.
+        installed.parentFile.listFiles()?.filter { it.name.startsWith(".tandem-update-") }?.forEach { it.delete() }
+        Files.deleteIfExists(File(paths.state, "update.json").toPath())
+        File(paths.data, "cache").deleteRecursively()
         if (hadUnit) systemctl("daemon-reload")
         return listOf(paths.state, File(paths.data, "backups"))
     }
@@ -247,9 +254,26 @@ class Installer(
         append("ExecStart=${systemdArg(installed.path)} service\n")
         append("Restart=on-failure\n")
         append("RestartSec=5\n")
+        // An update's restart (exit 75) is no failure, and is always restarted.
+        append("SuccessExitStatus=$EXIT_FOR_RESTART\n")
+        append("RestartForceExitStatus=$EXIT_FOR_RESTART\n")
         updateRepo()?.let { append("Environment=TANDEM_UPDATE_REPO=$it\n") }
+        for ((name, v) in xdgOverrides()) append("Environment=$name=$v\n")
         append("\n[Install]\n")
         append("WantedBy=default.target\n")
+    }
+
+    /**
+     * The XDG folders set to something other than their default when installing, so the service uses the same
+     * folders as the UI. Only plain absolute paths (they go into the unit as is); others are left out.
+     */
+    private fun xdgOverrides(): List<Pair<String, String>> = listOf(
+        "XDG_DATA_HOME" to File(home, ".local/share"),
+        "XDG_CONFIG_HOME" to File(home, ".config"),
+        "XDG_STATE_HOME" to File(home, ".local/state"),
+    ).mapNotNull { (name, default) ->
+        val v = env[name]?.trimEnd('/')?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        if (!PLAIN_PATH.matches(v) || File(v) == default) null else name to v
     }
 
     /** The update-repo override, only when it is a plain owner/name (it goes into the unit as is). */
@@ -269,6 +293,7 @@ class Installer(
 
     private companion object {
         val REPO = Regex("[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+        val PLAIN_PATH = Regex("/[A-Za-z0-9_.@+/-]{0,500}")
     }
 }
 

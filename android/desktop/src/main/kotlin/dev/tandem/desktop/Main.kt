@@ -11,13 +11,13 @@ import dev.tandem.app.api.ApiClient
 import dev.tandem.desktop.fs.LinuxFs
 import dev.tandem.desktop.install.Installer
 import dev.tandem.desktop.install.FirstRunService
+import dev.tandem.desktop.install.NoticeLauncher
 import dev.tandem.desktop.install.UiStart
 import dev.tandem.desktop.install.ProcessLock
 import dev.tandem.desktop.install.Stale
 import dev.tandem.desktop.install.UiInstance
 import dev.tandem.desktop.install.registerInstallHandlers
 import dev.tandem.desktop.install.runCommand
-import dev.tandem.desktop.install.spawnDetached
 import dev.tandem.desktop.install.staleSide
 import dev.tandem.desktop.ipc.IPC_PROTOCOL
 import dev.tandem.desktop.ipc.IpcClient
@@ -92,7 +92,9 @@ fun main(args: Array<String>) {
         is Command.Usage -> { System.err.println("tandem: ${c.problem}\n$USAGE"); exitProcess(2) }
         Command.Service -> {
             val paths = DesktopPaths.fromEnv()
-            val code = runBlocking { runService(serviceLock(paths), ::log) { serve(paths, ::log, stop = { exitProcess(0) }) } }
+            val code = serviceExitCode(::log) {
+                runBlocking { runService(serviceLock(paths), ::log) { serve(paths, ::log, stop = { exitProcess(0) }) } }
+            }
             exitProcess(code)
         }
         is Command.Ui -> ui(c.tray)
@@ -100,6 +102,17 @@ fun main(args: Array<String>) {
 }
 
 private fun log(s: String) = System.err.println(s)
+
+/**
+ * The service's exit code from [body]; an exception that escapes it is logged and becomes 1, so the caller exits at
+ * once (OkHttp's non-daemon threads would keep the JVM up) and systemd's Restart=on-failure restarts it.
+ */
+fun serviceExitCode(log: (String) -> Unit, body: () -> Int): Int = try {
+    body()
+} catch (e: Throwable) {
+    log("service failed: ${e.javaClass.simpleName}: ${e.message}")
+    1
+}
 
 private fun serviceLock(paths: DesktopPaths) = File(paths.runtime, "service.lock")
 
@@ -131,7 +144,9 @@ suspend fun runService(lockFile: File, log: (String) -> Unit, body: suspend () -
 private suspend fun serve(paths: DesktopPaths, log: (String) -> Unit, stop: () -> Unit) = coroutineScope {
     val installer = installer(paths)
     lateinit var service: DesktopService
-    val notifier = DbusNotifications(log, onAction = { n -> noticeAction(n, service, installer, log) })
+    val launcher = NoticeLauncher(paths.runtime, log = log)
+    // Off the D-Bus thread: systemd-run is waited for.
+    val notifier = DbusNotifications(log, onAction = { n -> Thread({ noticeAction(n, service, installer, launcher) }, "tandem-notice-action").start() })
     var built: DesktopService? = null
     // Only an installed Tandem updates itself (setup's in-process service and dev runs don't).
     val updater = if (installer.isInstalled()) DesktopUpdater(
@@ -162,11 +177,11 @@ private suspend fun serve(paths: DesktopPaths, log: (String) -> Unit, stop: () -
     }
 }
 
-/** A notification's button: Open Tandem starts (or raises) the window; Choose in web UI opens the page. */
-private fun noticeAction(n: Notice, service: DesktopService, installer: Installer, log: (String) -> Unit) {
+/** A notification's button: Open Tandem raises (or starts) the window; Choose in web UI opens the page. */
+private fun noticeAction(n: Notice, service: DesktopService, installer: Installer, launcher: NoticeLauncher) {
     when (n.action) {
-        Notice.Action.ChooseInWeb -> service.state.value.serverUrl?.let { XdgOpen(log).open(it.trimEnd('/') + (n.webPath ?: "")) }
-        else -> uiCommand(installer)?.let { runCatching { spawnDetached(it) }.onFailure { log("couldn't open the window (${it.message})") } }
+        Notice.Action.ChooseInWeb -> service.state.value.serverUrl?.let { launcher.openUrl(it.trimEnd('/') + (n.webPath ?: "")) }
+        else -> launcher.openWindow(uiCommand(installer))
     }
 }
 
@@ -188,7 +203,8 @@ private fun ui(trayOnly: Boolean) {
         prompt = { version, installedVersion, update, keep ->
             runUpgradePrompt(version, installedVersion, PortalTheme(), onUpdate = update, onOpenInstalled = keep)
         })
-    var instance: UiInstance? = start.start(trayOnly, onRelaunch = { relaunchRequests.update { it + 1 } }, onShow = { showRequests.update { it + 1 } })
+    var instance: UiInstance? = start.start(trayOnly, onRelaunch = { relaunchRequests.update { it + 1 } }, onShow = { showRequests.update { it + 1 } },
+        onOpen = { url -> XdgOpen(::log).open(url) })
         ?: exitProcess(0)
 
     // Not installed yet: run from this AppImage for setup (or reinstall quietly for a PC that is signed in).

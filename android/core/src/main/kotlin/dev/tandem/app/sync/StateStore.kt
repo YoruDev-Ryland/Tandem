@@ -216,6 +216,12 @@ class StateStore(
     }
 
     /**
+     * Queues [emulatorIds] to be forgotten at the next session start (see [applyPendingForget]), for when their data
+     * folder changed under the same variant (a desktop's Eden folder): the state describes the old folder.
+     */
+    fun queueForget(emulatorIds: Collection<String>) = mutate { it.copy(pendingForget = it.pendingForget + emulatorIds) }
+
+    /**
      * Signs this device in with a new key, in one write. What it knew of the server's versions may belong to another
      * account or device record, so every emulator in [emulatorIds] is forgotten at the next session start.
      */

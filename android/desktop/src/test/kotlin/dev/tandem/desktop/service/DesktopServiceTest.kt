@@ -45,6 +45,7 @@ class DesktopServiceTest {
     @Volatile private var deliveries: List<DeliveryDto> = emptyList()
     @Volatile private var revoked = false
     private val blobs = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    private val uploads: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
     private val home by lazy { tmp.newFolder("home") }
     private val paths by lazy {
@@ -75,7 +76,7 @@ class DesktopServiceTest {
                     path.startsWith("/v1/blobs/") && request.method == "GET" ->
                         blobs[path.removePrefix("/v1/blobs/")]?.let { MockResponse.Builder().code(200).body(okio.Buffer().write(it)).build() }
                             ?: MockResponse.Builder().code(404).body("""{"code":"blob_not_found","message":"no"}""").build()
-                    path == "/v1/saves/upload" -> json("""{"status":"Accepted","itemId":"i1","versionId":"v-up","headVersionId":"v-up"}""")
+                    path == "/v1/saves/upload" -> { uploads += request.body!!.utf8(); json("""{"status":"Accepted","itemId":"i1","versionId":"v-up","headVersionId":"v-up"}""") }
                     path.startsWith("/v1/devices/me/installs/") -> json("{}")
                     path == "/v1/devices/me" -> json("""{"id":"dev-pc","name":"Desk","platform":"linux","isCurrent":true}""")
                     path == "/v1/web/conflicts" -> json("[]")
@@ -303,6 +304,55 @@ class DesktopServiceTest {
         gate.countDown()
         s.awaitNotices()
         assertEquals(1, shown.get())
+    }
+
+    /** One save of game 0100000000010000 under Eden data root [root], an hour old (past the quiet window). */
+    private fun saveIn(root: File, text: String) {
+        val profile = File(root, "nand/user/save/0000000000000000/0123456789ABCDEF0123456789ABCDEF")
+        File(profile, "0100000000010000/save.dat").apply { parentFile.mkdirs(); writeText(text); setLastModified(System.currentTimeMillis() - 3_600_000) }
+    }
+
+    /** Runs a first session over XDG Eden until its upload is known with base v-up and the server forgot the sign-in's records. */
+    private fun TestScope.firstSessionUploaded(s: DesktopService) {
+        eden(running = false)
+        saveIn(File(paths.dataHome, "eden"), "xdg save")
+        s.setCredentials(url(), "k", "Desk")
+        backgroundScope.launch { s.run() }
+        settle("the first upload") { uploads.size >= 1 && count("POST /v1/devices/me/forget") >= 1 }
+        drain()
+        assertFalse(uploads.first(), uploads.first().contains("baseVersionId"))
+    }
+
+    @Test fun `changing the Eden folder forgets what this PC knew, so the first upload carries no old base`() = runTest {
+        val s = service()
+        firstSessionUploaded(s)
+        val other = File(tmp.root, "elsewhere/eden").apply { File(this, "nand").mkdirs() }
+        saveIn(other, "stale save from another folder")
+        s.updateSettings(s.state.value.settings.copy(edenFolder = other.path))
+        settle("the new folder's upload") { uploads.size >= 2 }
+        val second = uploads[1]
+        assertFalse("no base from the old folder: $second", second.contains("v-up"))
+        assertFalse("first sync of the new folder: $second", second.contains("baseVersionId"))
+        assertTrue("the server forgot again: $requests", count("POST /v1/devices/me/forget") >= 2)
+    }
+
+    @Test fun `a detection switch to another Eden install forgets what this PC knew`() = runTest {
+        val s = service()
+        firstSessionUploaded(s)
+        // A Flatpak Eden appears and wins over XDG, with no settings change.
+        val flatpak = File(home, ".var/app/dev.eden_emu.eden/data/eden").apply { File(this, "nand").mkdirs() }
+        saveIn(flatpak, "stale flatpak save")
+        s.syncNow()
+        settle("the Flatpak folder's upload") { uploads.size >= 2 }
+        val second = uploads[1]
+        assertFalse("no base from the XDG folder: $second", second.contains("v-up"))
+        assertFalse("first sync of the new folder: $second", second.contains("baseVersionId"))
+        assertTrue("the server forgot again: $requests", count("POST /v1/devices/me/forget") >= 2)
+        // A restart over the same folders keeps the pin: no further forget.
+        val forgets = count("POST /v1/devices/me/forget")
+        s.resume()
+        drain(); repeat(3) { testScheduler.advanceTimeBy(70_000); drain() }
+        assertEquals(forgets, count("POST /v1/devices/me/forget"))
     }
 
     @Test fun `paths follow XDG with home defaults`() {

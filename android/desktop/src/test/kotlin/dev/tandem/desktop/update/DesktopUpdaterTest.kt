@@ -344,7 +344,7 @@ class DesktopUpdaterTest {
         publish()
         val exits = CopyOnWriteArrayList<Int>()
         val underUnit = Installer(home, null, run = { 0 }, paths = paths, spawn = {}, versionOf = { null },
-            env = mapOf("INVOCATION_ID" to "x"))
+            env = emptyMap(), selfCgroup = { "0::/user.slice/user-1000.slice/user@1000.service/app.slice/tandem.service\n" })
         File(home, ".config/systemd/user/tandem.service").apply { parentFile.mkdirs(); writeText("[Unit]\n") }
         val u = DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
             appVersion = "0.2.0", autoUpdate = { true },
@@ -372,5 +372,57 @@ class DesktopUpdaterTest {
         assertEquals(UpdateNoteText("Couldn't restart onto 0.2.1: the new service couldn't be started (no /bin/sh)", failed = true),
             u.note.value?.let { UpdateNoteText(it.text, it.failed) })
         assertFalse(u.wantsInstall())
+    }
+
+    /** An updater whose install is in place but can't restart; returns it and how many AppImage downloads were served. */
+    private fun restartFails(): Pair<() -> DesktopUpdater, java.util.concurrent.atomic.AtomicInteger> {
+        val downloads = java.util.concurrent.atomic.AtomicInteger()
+        val serve = routes.getValue("/dl/Tandem-x86_64.AppImage")
+        routes["/dl/Tandem-x86_64.AppImage"] = { downloads.incrementAndGet(); serve() }
+        val make = {
+            DesktopUpdater(repo = "o/r", publicKey = keys.public, store = UpdateStore(File(paths.state, "update.json")), dir = dir,
+                appVersion = "0.2.0", autoUpdate = { true }, apply = { throw RestartFailed("no /bin/sh") },
+                latestUrl = server.url("/repos/o/r/releases/latest").toString(), log = { logs += it }, httpsOnly = false,
+                versionOf = { says })
+        }
+        return make to downloads
+    }
+
+    @Test fun `a version that failed to restart isn't downloaded again until Check now`() = runBlocking {
+        publish()
+        val (make, downloads) = restartFails()
+        val u = make()
+        u.check(force = true)
+        assertNull(u.installIfIdle { idle })
+        val failure = "Couldn't restart onto 0.2.1: no /bin/sh"
+        assertEquals(failure, u.note.value?.text)
+        assertEquals(1, downloads.get())
+        // Due checks, in this process and after a restart of the (old) service: no download, the note stays.
+        u.check(force = true)
+        val again = make()
+        again.check(force = true)
+        assertEquals(1, downloads.get())
+        assertEquals(failure, u.note.value?.text)
+        assertEquals(failure, again.note.value?.text)
+        assertFalse(again.wantsInstall())
+        // Check now tries it again.
+        again.check(force = true, userAsked = true)
+        assertEquals(2, downloads.get())
+        assertTrue(again.wantsInstall())
+    }
+
+    @Test fun `a newer version after a failed restart is downloaded`() = runBlocking {
+        publish()
+        val (make, downloads) = restartFails()
+        val u = make()
+        u.check(force = true)
+        assertNull(u.installIfIdle { idle })
+        publish(tag = "v0.2.2")
+        says = "0.2.2"
+        val (_, newer) = restartFails()
+        assertEquals(CheckResult.Updating("0.2.2"), u.check(force = true))
+        assertEquals(1, newer.get())
+        assertTrue(u.wantsInstall())
+        assertEquals(1, downloads.get())
     }
 }

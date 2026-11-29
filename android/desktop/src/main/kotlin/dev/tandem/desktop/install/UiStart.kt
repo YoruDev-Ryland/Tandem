@@ -27,7 +27,7 @@ class UiStart(
     private val log: (String) -> Unit = {},
 ) {
     /** This process is the UI and holds the returned instance; null when it is done and should exit. */
-    fun start(trayOnly: Boolean, onRelaunch: () -> Unit, onShow: () -> Unit): UiInstance? {
+    fun start(trayOnly: Boolean, onRelaunch: () -> Unit, onShow: () -> Unit, onOpen: (String) -> Unit = {}): UiInstance? {
         when (val d = launchDecision(appImage, installer.installed, installer::installedVersion, myVersion)) {
             Launch.OpenInstalled -> { openInstalled(trayOnly); return null }
             is Launch.OfferUpgrade -> {
@@ -46,7 +46,7 @@ class UiStart(
             }
             Launch.RunHere -> {}
         }
-        val claimed = UiInstance.claim(dir, onRelaunch, onShow)
+        val claimed = UiInstance.claim(dir, onRelaunch = onRelaunch, onOpen = onOpen, onShow = onShow)
         if (claimed == null && !trayOnly && !UiInstance.askToShow(dir)) log("another Tandem window is starting")
         return claimed
     }

@@ -106,7 +106,8 @@ class ProcessLock private constructor(private val key: String, private val chann
 /**
  * One UI per user: the first `tandem ui` holds `ui.lock` in [dir] and listens on `window.sock` for one-line
  * requests from later starts: `show` (bring up the window) and `relaunch` (the installed copy was upgraded: start
- * it and exit).
+ * it and exit); and from the service: `open <url>` (a notification's "Choose in web UI": the UI runs in the desktop
+ * session, so its browser gets the display and lives outside the service's cgroup).
  */
 class UiInstance private constructor(
     private val lock: ProcessLock,
@@ -122,12 +123,14 @@ class UiInstance private constructor(
     companion object {
         const val SHOW = "show"
         const val RELAUNCH = "relaunch"
+        const val OPEN = "open "
+        private const val MAX_REQUEST = 4096
 
         /**
-         * This process is the UI; [onShow] and [onRelaunch] (on a background thread) hear later starts. Null when
-         * another UI runs.
+         * This process is the UI; [onShow] and [onRelaunch] (on a background thread) hear later starts, [onOpen] the
+         * service's web addresses (http/https only). Null when another UI runs.
          */
-        fun claim(dir: File, onRelaunch: () -> Unit = {}, onShow: () -> Unit): UiInstance? {
+        fun claim(dir: File, onRelaunch: () -> Unit = {}, onOpen: (String) -> Unit = {}, onShow: () -> Unit): UiInstance? {
             prepareSocketDir(dir.toPath())
             val lock = ProcessLock.tryAcquire(File(dir, "ui.lock")) ?: return null
             val socket = File(dir, "window.sock")
@@ -144,11 +147,13 @@ class UiInstance private constructor(
                     val ch = try { server.accept() } catch (e: IOException) { break }
                     try {
                         ch.use {
-                            val buf = ByteBuffer.allocate(64)
+                            val buf = ByteBuffer.allocate(MAX_REQUEST)
                             while (buf.hasRemaining() && it.read(buf) > 0) if (buf.array().take(buf.position()).contains('\n'.code.toByte())) break
-                            when (String(buf.array(), 0, buf.position()).trim()) {
-                                SHOW -> onShow()
-                                RELAUNCH -> onRelaunch()
+                            val line = String(buf.array(), 0, buf.position()).trim()
+                            when {
+                                line == SHOW -> onShow()
+                                line == RELAUNCH -> onRelaunch()
+                                line.startsWith(OPEN) -> line.removePrefix(OPEN).trim().takeIf(::isWebAddress)?.let(onOpen)
                             }
                         }
                     } catch (e: Exception) {
@@ -175,5 +180,11 @@ class UiInstance private constructor(
 
         /** Asks the running UI to show its window; false when none answers. */
         fun askToShow(dir: File): Boolean = tell(dir, SHOW)
+
+        /** Asks the running UI to open [url] in the browser; false when none answers (or it isn't a web address). */
+        fun askToOpen(dir: File, url: String): Boolean =
+            isWebAddress(url) && url.length < MAX_REQUEST - OPEN.length - 1 && url.none { it == '\n' || it == '\r' } && tell(dir, OPEN + url)
+
+        internal fun isWebAddress(url: String) = url.startsWith("http://", true) || url.startsWith("https://", true)
     }
 }

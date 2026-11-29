@@ -274,4 +274,17 @@ class StateStoreTest {
         assertEquals(ConfigState("b", "v", "m", "u"), r.configState("eden"))
         assertTrue(r.pendingForget.isEmpty())
     }
+
+    @Test fun queued_forget_persists_and_applies_like_a_variant_switch() {
+        val f = File(tmp.root, "state.json")
+        val s = StateStore(f)
+        s.put("eden|Save|G||", ItemState("v1", "m", "m"))
+        s.queueForget(listOf("eden"))
+        assertEquals("v1", s.get("eden|Save|G||")?.knownVersionId)   // only recorded: the old session may still run
+        val r = StateStore(f)
+        assertEquals(setOf("eden"), r.pendingForget)
+        assertEquals(setOf("eden"), r.applyPendingForget())
+        assertNull(r.get("eden|Save|G||"))
+        assertTrue(r.isFresh("eden"))
+    }
 }

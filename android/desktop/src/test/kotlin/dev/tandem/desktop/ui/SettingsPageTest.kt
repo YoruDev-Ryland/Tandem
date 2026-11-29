@@ -16,6 +16,7 @@ import org.junit.Test
 
 class SettingsPageTest {
     @get:Rule val rule = createComposeRule()
+    @get:Rule val tmp = org.junit.rules.TemporaryFolder()
 
     private fun open(cmds: FakeCommands, opener: FakeOpener = FakeOpener(), picked: String? = null) {
         rule.setContent {
@@ -61,10 +62,22 @@ class SettingsPageTest {
 
     @Test fun `change folder sends the picked folder`() {
         val cmds = FakeCommands()
-        open(cmds, picked = "/mnt/games/eden")
+        val eden = tmp.newFolder("games", "eden").also { java.io.File(it, "nand").mkdirs() }
+        open(cmds, picked = eden.path)
         rule.onNodeWithText("Change folder").performClick()
         rule.waitUntil(5_000) { cmds.sent.isNotEmpty() }
-        assertEquals(listOf<IpcRequest>(IpcRequest.UpdateSettings(DesktopSettings(edenFolder = "/mnt/games/eden"))), cmds.sent.toList())
+        assertEquals(listOf<IpcRequest>(IpcRequest.UpdateSettings(DesktopSettings(edenFolder = eden.path))), cmds.sent.toList())
+    }
+
+    @Test fun `change folder refuses a folder without nand and says so`() {
+        val cmds = FakeCommands()
+        // The nand folder itself: deliveries would land in nand/nand/user/save.
+        val nand = tmp.newFolder("games", "eden", "nand")
+        open(cmds, picked = nand.path)
+        rule.onNodeWithText("Change folder").performClick()
+        rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasText("No Eden data here: pick the folder that contains nand.")).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        assertEquals(emptyList<IpcRequest>(), cmds.sent.toList())
     }
 
     @Test fun `sign out and uninstall ask once more first`() {

@@ -259,6 +259,12 @@ class DesktopUpdater(
                     if (wantsInstall()) nudges.value++
                     return CheckResult.Updating(name).also(found)
                 }
+                if (!userAsked && have == null && store.data.value.failedInstall == release.versionCode) {
+                    // In place already but this service couldn't restart onto it (RestartFailed): downloading it again
+                    // would only clear the note. A newer release, or Check now, tries again.
+                    log("update $name couldn't restart before: not downloading it again until a newer release or Check now")
+                    return CheckResult.Skipped
+                }
                 val sig = release.assets.firstOrNull { it.name == APPIMAGE_SIG_ASSET }
                 if (sig == null) {
                     log("update $name refused: the release has no $APPIMAGE_SIG_ASSET")

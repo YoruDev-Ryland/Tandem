@@ -37,6 +37,7 @@ class RepliesTest {
         rule.waitUntil(5_000) { cmds.sent.isNotEmpty() }
         rule.onNodeWithText("Removed. Your saves and settings are in ~/.local/state/tandem and ~/.local/share/tandem/backups.")
             .assertExists()
+        rule.onNodeWithText("This PC stays paired. Remove it in the web UI under Devices.").assertExists()
         rule.onNodeWithText("Close").performClick()
         rule.waitForIdle()
         assertEquals(1, quits)

@@ -25,24 +25,32 @@ data class Notice(val id: String, val title: String, val body: String, val actio
     }
 }
 
-/** Shows a notification. Never throws. */
+/** Shows a notification. Throws when it wasn't shown (no notification daemon yet, at login). */
 fun interface Notifications {
     fun show(n: Notice)
 }
 
+/** Hands a notice over and tells [done], maybe later and on another thread, whether it was shown. */
+fun interface NoticeSender {
+    fun send(n: Notice, done: (shown: Boolean) -> Unit)
+}
+
 /**
  * Hands each notice to [delegate] on one background thread, in order, so a caller never waits on the notification
- * daemon (a D-Bus call can block for its whole timeout). A notice that fails is logged and dropped.
+ * daemon (a D-Bus call can block for its whole timeout). [send] reports whether it was shown; [show] drops failures.
  */
-class AsyncNotifications(private val delegate: Notifications, private val log: (String) -> Unit = {}) : Notifications, AutoCloseable {
+class AsyncNotifications(private val delegate: Notifications, private val log: (String) -> Unit = {}) : Notifications, NoticeSender, AutoCloseable {
     private val executor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
         Thread(r, "tandem-notify").apply { isDaemon = true }
     }
 
-    override fun show(n: Notice) {
+    override fun show(n: Notice) = send(n) {}
+
+    override fun send(n: Notice, done: (shown: Boolean) -> Unit) {
         try {
             executor.execute {
-                try { delegate.show(n) } catch (e: Exception) { log("notification not shown: ${e.message}") }
+                val shown = try { delegate.show(n); true } catch (e: Exception) { log("notification not shown: ${e.message}"); false }
+                runCatching { done(shown) }
             }
         } catch (e: java.util.concurrent.RejectedExecutionException) {
             // closed: the service is stopping
@@ -61,32 +69,61 @@ class AsyncNotifications(private val delegate: Notifications, private val log: (
  * What the service tells the user, and only once per subject: each waiting delivery, each open conflict, a revoked
  * device or a missing sign-in, and a server unreachable for 30 minutes (once until it answers again). Nothing for
  * routine syncs. With [enabled] off nothing is shown, but subjects still count as told, so turning it back on doesn't
- * replay old news. Thread-safe.
+ * replay old news. A notice that couldn't be shown (no daemon yet at login) isn't told: [retryFailed] (the service's
+ * minute tick) sends it again while its subject still applies, up to [MAX_ATTEMPTS] times. Thread-safe.
  */
 class NotificationPolicy(private val out: Notifications, private val unreachableMillis: Long = 30 * 60_000L) {
     @Volatile var enabled: Boolean = true
 
     private val told = LinkedHashSet<String>()   // delivery ids, oldest first (bounded)
+    private var waitingNow: Set<String> = emptySet()
     private var conflicts: Set<String> = emptySet()
     private var revokedTold = false
     private var signedOutTold = false
     private var downSince: Long? = null
     private var unreachableTold = false
 
-    private fun send(n: Notice) {
-        if (enabled) out.show(n)
+    private class Failed(val notice: Notice, val attempts: Int, val stillApplies: () -> Boolean)
+    /** Notice id -> a notice that wasn't shown, oldest first (bounded). */
+    private val failed = LinkedHashMap<String, Failed>()
+
+    /** Sends [n]; one that isn't shown waits for [retryFailed] while [stillApplies] (checked under this lock). */
+    private fun send(n: Notice, attempts: Int = 1, stillApplies: () -> Boolean) {
+        if (!enabled) return
+        val done: (Boolean) -> Unit = { shown -> onSent(n, shown, attempts, stillApplies) }
+        val o = out
+        if (o is NoticeSender) o.send(n, done)
+        else done(try { o.show(n); true } catch (e: Exception) { false })
+    }
+
+    @Synchronized
+    private fun onSent(n: Notice, shown: Boolean, attempts: Int, stillApplies: () -> Boolean) {
+        if (shown) { failed.remove(n.id); return }
+        if (attempts >= MAX_ATTEMPTS) { failed.remove(n.id); return }
+        failed[n.id] = Failed(n, attempts, stillApplies)
+        while (failed.size > MAX_FAILED) failed.remove(failed.keys.first())
+    }
+
+    /** Sends again what wasn't shown and still applies. */
+    @Synchronized
+    fun retryFailed() {
+        val due = failed.values.toList()
+        failed.clear()
+        for (f in due) if (f.stillApplies()) send(f.notice, f.attempts + 1, f.stillApplies)
     }
 
     /** The session's waiting deliveries: one notice per delivery, ever (a restart republishes the same ids). */
     @Synchronized
     fun waiting(list: List<WaitingDelivery>) {
+        waitingNow = list.map { it.deliveryId }.toSet()
         for (w in list) {
             if (!told.add(w.deliveryId)) continue
             if (told.size > MAX_TOLD) told.remove(told.first())
             val game = w.displayName ?: w.gameKey ?: "A save"
             val body = if (w.fromDeviceName != null) "The newer save from ${w.fromDeviceName} is written once ${w.emulatorName} closes."
                 else "The newer save is written once ${w.emulatorName} closes."
-            send(Notice("waiting:${w.deliveryId}", "$game waits for ${w.emulatorName} to close", body, Notice.Action.OpenTandem))
+            val id = w.deliveryId
+            send(Notice("waiting:$id", "$game waits for ${w.emulatorName} to close", body, Notice.Action.OpenTandem)) { id in waitingNow }
         }
     }
 
@@ -99,7 +136,7 @@ class NotificationPolicy(private val out: Notifications, private val unreachable
         for ((itemId, n) in list) {
             if (itemId in conflicts) continue
             send(Notice("conflict:$itemId", "${n.title} has two different saves", "Choose which one to keep in the web UI.",
-                Notice.Action.ChooseInWeb, n.webPath))
+                Notice.Action.ChooseInWeb, n.webPath)) { itemId in conflicts }
         }
         conflicts = list.map { it.first }.toSet()
     }
@@ -108,14 +145,14 @@ class NotificationPolicy(private val out: Notifications, private val unreachable
     fun revoked() {
         if (revokedTold) return
         revokedTold = true
-        send(Notice("revoked", REVOKED_TITLE, REVOKED_BODY, Notice.Action.OpenTandem))
+        send(Notice("revoked", REVOKED_TITLE, REVOKED_BODY, Notice.Action.OpenTandem)) { revokedTold }
     }
 
     @Synchronized
     fun signedOut() {
         if (signedOutTold) return
         signedOutTold = true
-        send(Notice("signed-out", SIGNED_OUT_TITLE, SIGNED_OUT_BODY, Notice.Action.OpenTandem))
+        send(Notice("signed-out", SIGNED_OUT_TITLE, SIGNED_OUT_BODY, Notice.Action.OpenTandem)) { signedOutTold }
     }
 
     /** A sign-in: a later revoke or sign-out is news again. */
@@ -138,7 +175,7 @@ class NotificationPolicy(private val out: Notifications, private val unreachable
                 val since = downSince ?: now.also { downSince = it }
                 if (!unreachableTold && now - since >= unreachableMillis) {
                     unreachableTold = true
-                    send(Notice("unreachable", UNREACHABLE_TITLE, UNREACHABLE_BODY))
+                    send(Notice("unreachable", UNREACHABLE_TITLE, UNREACHABLE_BODY)) { unreachableTold && downSince != null }
                 }
             }
         }
@@ -152,6 +189,8 @@ class NotificationPolicy(private val out: Notifications, private val unreachable
 
     private companion object {
         const val MAX_TOLD = 1_000
+        const val MAX_ATTEMPTS = 10
+        const val MAX_FAILED = 50
     }
 }
 
@@ -170,7 +209,8 @@ interface FdoNotifications : DBusInterface {
 
 /**
  * [Notifications] over the session bus. Connects on first use; while the bus can't be reached (no desktop session,
- * Gaming Mode without a notification daemon) notices are dropped and the failure is logged once until a send works.
+ * Gaming Mode without a notification daemon) [show] throws (the policy retries) and the failure is logged once until
+ * a send works.
  * A repeat of a notice id replaces its earlier popup. [onAction] hears the action the user clicked, with its notice.
  */
 class DbusNotifications(
@@ -198,6 +238,7 @@ class DbusNotifications(
             close()
             if (!failing) log("notification not shown (${e.javaClass.simpleName}: ${e.message})")
             failing = true
+            throw java.io.IOException("notification not shown: ${e.message}", e)
         }
     }
 
