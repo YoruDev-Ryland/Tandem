@@ -45,6 +45,7 @@ interface StatusNotifierItem : DBusInterface {
     fun Scroll(delta: Int, orientation: String)
 
     class NewIcon(path: String) : DBusSignal(path)
+    class NewAttentionIcon(path: String) : DBusSignal(path)
     class NewToolTip(path: String) : DBusSignal(path)
     class NewStatus(path: String, val status: String) : DBusSignal(path, status)
 }
@@ -119,6 +120,27 @@ internal fun menuNodes(m: TrayModel): List<MenuNode> {
     return out
 }
 
+/** The signals that tell the tray host to read the item again. */
+internal enum class SniSignal { NewIcon, NewAttentionIcon, NewStatus, NewToolTip, LayoutUpdated }
+
+/**
+ * A new mark (state or palette): both pixmaps. The host caches AttentionIconPixmap separately and shows it while the
+ * status is NeedsAttention, so it must be told about that one too, or it shows the old mark.
+ */
+internal val ICON_SIGNALS = listOf(SniSignal.NewIcon, SniSignal.NewAttentionIcon)
+
+/** What changed from [old] to [new], as the signals to send, in order. */
+internal fun signalsFor(old: TrayModel?, new: TrayModel): List<SniSignal> = buildList {
+    if (old == null || menuNodes(old) != menuNodes(new)) add(SniSignal.LayoutUpdated)
+    if (old?.icon != new.icon) {
+        addAll(ICON_SIGNALS)
+        add(SniSignal.NewStatus)
+    }
+    if (old?.statusLine != new.statusLine || old.subLine != new.subLine) add(SniSignal.NewToolTip)
+}
+
+internal fun sniStatus(icon: TrayIcon?) = if (icon == TrayIcon.Fault) "NeedsAttention" else "Active"
+
 /** [TraySurfaces] on the session bus. [theme] picks the mark's colours for a dark or light panel. */
 class SniTraySurfaces(
     private val theme: SystemTheme = PortalTheme(),
@@ -158,9 +180,11 @@ internal class SniTray(
     private val log: (String) -> Unit,
 ) : TraySurface {
     @Volatile private var model: TrayModel? = null
-    @Volatile private var nodes: List<MenuNode> = emptyList()
+    /** The menu and its revision, swapped as one so GetLayout never pairs new nodes with an old revision. */
+    private data class MenuSnapshot(val revision: Long, val nodes: List<MenuNode>)
+    @Volatile private var snapshot = MenuSnapshot(1, emptyList())
+    private val nodes: List<MenuNode> get() = snapshot.nodes
     @Volatile private var palette: IconPalette = IconPalette.Dark
-    @Volatile private var revision = 1L
     private var themeWatch: AutoCloseable? = null
     private var told = false
 
@@ -182,14 +206,15 @@ internal class SniTray(
         override fun getObjectPath() = MENU_PATH
 
         override fun GetLayout(parentId: Int, recursionDepth: Int, propertyNames: List<String>): Out2<UInt32, MenuLayout> {
-            val ns = nodes
+            val snap = snapshot
+            val ns = snap.nodes
             val root = if (parentId == 0) {
                 val kids = if (recursionDepth == 0) emptyList() else ns.map { Variant(leaf(it), "(ia{sv}av)") }
                 MenuLayout(0, mapOf("children-display" to Variant("submenu")), kids)
             } else {
                 ns.firstOrNull { it.id == parentId }?.let(::leaf) ?: MenuLayout(parentId, emptyMap(), emptyList())
             }
-            return Out2(UInt32(revision), root)
+            return Out2(UInt32(snap.revision), root)
         }
 
         override fun GetGroupProperties(ids: List<Int>, propertyNames: List<String>): List<MenuItemProperties> {
@@ -235,7 +260,7 @@ internal class SniTray(
             "Category" to Variant("ApplicationStatus"),
             "Id" to Variant("tandem"),
             "Title" to Variant("Tandem"),
-            "Status" to Variant(if (m?.icon == TrayIcon.Fault) "NeedsAttention" else "Active"),
+            "Status" to Variant(sniStatus(m?.icon)),
             "WindowId" to Variant(0),
             "IconName" to Variant(""),
             "IconPixmap" to Variant(icon, PIXMAPS_SIG),
@@ -268,7 +293,7 @@ internal class SniTray(
         themeWatch = runCatching {
             theme.watch { dark ->
                 palette = if (dark) IconPalette.Dark else IconPalette.Light
-                signal { StatusNotifierItem.NewIcon(ITEM_PATH) }
+                ICON_SIGNALS.forEach(::send)
             }
         }.getOrNull()
         register()
@@ -292,24 +317,26 @@ internal class SniTray(
         }
     }
 
+    @Synchronized
     override fun update(model: TrayModel) {
-        val old = this.model
+        val signals = signalsFor(this.model, model)
         this.model = model
-        val newNodes = menuNodes(model)
-        if (newNodes != nodes) {
-            nodes = newNodes
-            revision++
-            signal { DbusMenu.LayoutUpdated(MENU_PATH, UInt32(revision), 0) }
-        }
-        if (old?.icon != model.icon) {
-            signal { StatusNotifierItem.NewIcon(ITEM_PATH) }
-            signal { StatusNotifierItem.NewStatus(ITEM_PATH, if (model.icon == TrayIcon.Fault) "NeedsAttention" else "Active") }
-        }
-        if (old?.statusLine != model.statusLine || old.subLine != model.subLine) signal { StatusNotifierItem.NewToolTip(ITEM_PATH) }
+        if (SniSignal.LayoutUpdated in signals) snapshot = MenuSnapshot(snapshot.revision + 1, menuNodes(model))
+        signals.forEach(::send)
     }
 
-    private inline fun signal(make: () -> DBusSignal) {
-        try { conn.sendMessage(make()) } catch (e: Exception) { log("tray: signal not sent (${e.message})") }
+    private fun send(s: SniSignal) {
+        try {
+            conn.sendMessage(when (s) {
+                SniSignal.NewIcon -> StatusNotifierItem.NewIcon(ITEM_PATH)
+                SniSignal.NewAttentionIcon -> StatusNotifierItem.NewAttentionIcon(ITEM_PATH)
+                SniSignal.NewStatus -> StatusNotifierItem.NewStatus(ITEM_PATH, sniStatus(model?.icon))
+                SniSignal.NewToolTip -> StatusNotifierItem.NewToolTip(ITEM_PATH)
+                SniSignal.LayoutUpdated -> DbusMenu.LayoutUpdated(MENU_PATH, UInt32(snapshot.revision), 0)
+            })
+        } catch (e: Exception) {
+            log("tray: signal not sent (${e.message})")
+        }
     }
 
     override fun close() {
