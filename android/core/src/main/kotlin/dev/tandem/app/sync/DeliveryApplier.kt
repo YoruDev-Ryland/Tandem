@@ -34,12 +34,30 @@ data class ApplyReport(
  * A delivery that had been held back because its emulator was running and has now been applied. [gameKey] and
  * [displayName] are null for config bundles; [displayName] is also null when the game's title is unknown.
  */
-data class ReceivedDelivery(val deliveryId: String, val emulatorId: String, val gameKey: String?, val displayName: String?)
+data class ReceivedDelivery(
+    val deliveryId: String,
+    val emulatorId: String,
+    val gameKey: String?,
+    val displayName: String?,
+    /** The device the applied version came from; null when the server doesn't say. */
+    val fromDeviceName: String? = null,
+)
+
+/**
+ * What a host lets the applier do. [configAndVault] false: Config and Vault deliveries are refused (acked `Failed`,
+ * nothing written). [vaultRoot] is where vault items without an emulator folder are staged. [backupsRoot] is where
+ * overwritten files are backed up; null keeps [LocalBackups.DEFAULT_ROOT].
+ */
+data class DeliveryApplierOptions(
+    val configAndVault: Boolean = true,
+    val vaultRoot: String = DeliveryApplier.DEFAULT_VAULT_ROOT,
+    val backupsRoot: String? = null,
+)
 
 /**
  * A delivery held back because its emulator is running. [gameKey] and [displayName] are null for config bundles;
  * [displayName] is also null when the game's title is unknown. [fromDeviceName] is null when the server doesn't say
- * which device the version came from (it currently never does).
+ * which device the version came from (always for config bundles and vault items).
  */
 data class WaitingDelivery(
     val deliveryId: String,
@@ -77,13 +95,15 @@ class DeliveryApplier(
     private val settings: DeviceSettings,
     private val cacheDir: File,
     private val backups: LocalBackups = LocalBackups(),
-    private val vaultRoot: String = DEFAULT_VAULT_ROOT,
+    private val options: DeliveryApplierOptions = DeliveryApplierOptions(),
     /** Receives the deliveries waiting for a running emulator after every pass (and [forgetWaiting]). */
     private val onWaiting: (List<WaitingDelivery>) -> Unit = {},
     /** Receives, after a pass, the held-back deliveries it applied (none: not called). */
     private val onReceived: (List<ReceivedDelivery>) -> Unit = {},
     private val log: (String) -> Unit = {},
 ) {
+    private val vaultRoot get() = options.vaultRoot
+
     private enum class Outcome { Applied, Skipped, Failed, Waiting }
 
     /** Ack `Failed(detail)`. */
@@ -221,6 +241,7 @@ class DeliveryApplier(
     }
 
     private suspend fun applyOne(d: DeliveryDto): Outcome = try {
+        if (!options.configAndVault && d.kind != DeliveryKind.Save) throw Reject(NOT_SUPPORTED)
         if (d.kind == DeliveryKind.Vault) applyVault(d) else applyEmulator(d)
     } catch (r: Reject) {
         log("delivery ${d.id}: failed (${r.detail})")
@@ -251,7 +272,7 @@ class DeliveryApplier(
         return try {
             (if (d.kind == DeliveryKind.Config) applyConfig(d, m, det) else applySave(d, m, det)).also {
                 if (it == Outcome.Applied && held) passReceived += ReceivedDelivery(d.id, m.emulatorId, d.gameKey,
-                    d.gameKey?.let { k -> engine.gameTitle(m.emulatorId, k) })
+                    d.gameKey?.let { k -> engine.gameTitle(m.emulatorId, k) }, d.fromDeviceName)
             }
         } catch (e: StartedRunning) {
             waiting(d, m)
@@ -261,7 +282,7 @@ class DeliveryApplier(
     private fun waiting(d: DeliveryDto, m: EmulatorModule): Outcome {
         pendingWhileRunning[d.id] = m.emulatorId
         passWaiting[d.id] = WaitingDelivery(d.id, m.emulatorId, m.displayName, d.gameKey,
-            d.gameKey?.let { engine.gameTitle(m.emulatorId, it) }, fromDeviceName = null)
+            d.gameKey?.let { engine.gameTitle(m.emulatorId, it) }, fromDeviceName = d.fromDeviceName)
         if (notifiedRunning.add(d.id)) notifier(
             if (d.kind == DeliveryKind.Config) "Close ${m.displayName} to receive the newer settings"
             else "Close ${m.displayName} to receive the newer save for ${d.gameKey?.let { title(m, it) }}")
@@ -782,6 +803,8 @@ class DeliveryApplier(
         ItemKey.of(emulatorId, item.kind.name, item.gameKey, item.slot, if (item.kind == ItemKind.Save) "" else item.core)
 
     companion object {
+        /** The ack detail for a Config or Vault delivery the host refuses ([DeliveryApplierOptions.configAndVault] off). */
+        const val NOT_SUPPORTED = "Not supported on Linux yet"
         const val DEFAULT_VAULT_ROOT = "/storage/emulated/0/Tandem/vault"
         /** The staging folder of a vault item with no emulator. */
         private const val SHARED = "shared"

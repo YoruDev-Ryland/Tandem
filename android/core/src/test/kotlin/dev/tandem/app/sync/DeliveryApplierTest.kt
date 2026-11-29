@@ -157,13 +157,16 @@ class DeliveryApplierTest {
 
     private lateinit var engine: SyncEngine
 
-    private fun applier(fs: LocalFs = fs(), modules: List<EmulatorModule> = listOf(module)): DeliveryApplier {
+    private fun applier(
+        fs: LocalFs = fs(), modules: List<EmulatorModule> = listOf(module),
+        options: DeliveryApplierOptions = DeliveryApplierOptions(vaultRoot = vaultRoot),
+    ): DeliveryApplier {
         val registry = ModuleRegistry(modules)
         engine = SyncEngine(fs, api, store, registry, none, clock = { now }, log = { logs += it },
             versionOf = { null }, appVersion = "0", shizukuOk = { true }, onConflict = {},
             storageRoot = tmp.newFolder().path)
         return DeliveryApplier(fs, api, store, registry, engine, notifier = { notes += it }, settings = none,
-            cacheDir = cache, backups = LocalBackups(backupRoot, clock = { now }), vaultRoot = vaultRoot,
+            cacheDir = cache, backups = LocalBackups(backupRoot, clock = { now }), options = options,
             onReceived = { received += it }, log = { logs += it })
     }
 
@@ -558,7 +561,7 @@ class DeliveryApplierTest {
         val engine = SyncEngine(fs, endless, store, registry, none, { now }, { logs += it }, { null }, "0", { true }, {},
             tmp.newFolder().path)
         val a = DeliveryApplier(fs, endless, store, registry, engine, { notes += it }, none, cache,
-            LocalBackups(backupRoot) { now }, vaultRoot) { logs += it }
+            LocalBackups(backupRoot) { now }, DeliveryApplierOptions(vaultRoot = vaultRoot)) { logs += it }
         assertEquals(5, a.applyAll().applied)
         assertEquals(5, k)
     }
@@ -670,6 +673,36 @@ class DeliveryApplierTest {
         assertEquals(AckRequest(DeliveryResult.Applied, DeliveryApplier.STAGED), ackOf("v1"))
         assertTrue(notes.any { it.contains("is ready in") })
         assertEquals("old", File(backupRoot, "vault/${ItemKey.safe("vault|vault-1")}/$now/bios/old.bin").readText())
+    }
+
+    @Test fun config_delivery_is_refused_when_configAndVault_is_off() = runBlocking {
+        put("data/main.cfg", "old-main"); markConfigSynced()
+        api.standing = listOf(configDelivery("c1", "main.cfg" to "new-main"))
+        val r = applier(options = DeliveryApplierOptions(configAndVault = false, vaultRoot = vaultRoot)).applyAll()
+        assertEquals(1, r.failed)
+        assertEquals(AckRequest(DeliveryResult.Failed, "Not supported on Linux yet"), ackOf("c1"))
+        assertEquals("old-main", read("data/main.cfg"))
+    }
+
+    @Test fun vault_delivery_is_refused_when_configAndVault_is_off() = runBlocking {
+        api.vaultItems = listOf(VaultItemDto("item-keys", "keys", "fake", "keys"))
+        api.standing = listOf(keysDelivery("v1", "item-keys", "prod.keys" to "k"))
+        val r = applier(options = DeliveryApplierOptions(configAndVault = false, vaultRoot = vaultRoot)).applyAll()
+        assertEquals(1, r.failed)
+        assertEquals(AckRequest(DeliveryResult.Failed, "Not supported on Linux yet"), ackOf("v1"))
+        assertFalse(File(root, "data/keys/prod.keys").exists())
+        assertFalse(File(vaultRoot).exists())
+    }
+
+    @Test fun received_delivery_carries_the_source_device_name() = runBlocking {
+        put("saves/G1/a.sav", "old"); markSynced("G1")
+        val fs = fs().apply { alive.add("com.fake.emu") }
+        api.standing = listOf(saveDelivery("d1", "G1", "a.sav" to "new").copy(fromDeviceName = "Odin 3"))
+        val a = applier(fs)
+        a.applyAll()
+        fs.alive.clear()
+        a.onEmulatorExited("fake")
+        assertEquals(listOf("Odin 3"), received.map { it.fromDeviceName })
     }
 
     private fun keysDelivery(id: String = "v1", item: String = "item-keys", vararg files: Pair<String, String>) =

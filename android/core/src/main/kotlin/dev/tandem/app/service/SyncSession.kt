@@ -8,6 +8,8 @@ import dev.tandem.app.modules.DeviceSettings
 import dev.tandem.app.modules.ModuleRegistry
 import dev.tandem.app.modules.isEmulatorRunning
 import dev.tandem.app.sync.DeliveryApplier
+import dev.tandem.app.sync.DeliveryApplierOptions
+import dev.tandem.app.sync.LocalBackups
 import dev.tandem.app.sync.StateStore
 import dev.tandem.app.sync.SyncConfig
 import dev.tandem.app.sync.SyncConflict
@@ -47,7 +49,10 @@ class SyncSession(
     private val platform: String,
     /** Where the live session publishes waiting, received and running for the UI. */
     private val sessionFlows: SessionFlows,
+    /** What the applier may do and where it keeps backups and vault staging; the default is Android's. */
+    applier: DeliveryApplierOptions = DeliveryApplierOptions(),
 ) {
+    private val applierOptions = applier
     private companion object {
         const val TICK_MS = 1_000L
         const val FULL_SCAN_MS = 15 * 60_000L
@@ -120,6 +125,8 @@ class SyncSession(
             )
             val applier = DeliveryApplier(
                 host.fs, api, store, registry, engine, alert, s, cacheDir,
+                backups = applierOptions.backupsRoot?.let { LocalBackups(it) } ?: LocalBackups(),
+                options = applierOptions,
                 onWaiting = { sessionFlows.publishWaiting(flows, it) },
                 onReceived = { sessionFlows.publishReceived(flows, it, java.time.Instant.now()) },
                 log = host::log,

@@ -9,7 +9,11 @@ import dev.tandem.app.model.DeliveryList
 import dev.tandem.app.model.ItemKind
 import dev.tandem.app.model.ManifestEntry
 import dev.tandem.app.model.ProtocolJson
+import dev.tandem.app.model.ItemKey
+import dev.tandem.app.sync.ItemState
+import dev.tandem.app.model.Manifests
 import dev.tandem.app.modules.ModuleRegistry
+import dev.tandem.app.sync.DeliveryApplierOptions
 import dev.tandem.app.sync.DeliveryApplierTest
 import dev.tandem.app.sync.StateStore
 import dev.tandem.app.sync.SyncConfig
@@ -104,10 +108,10 @@ class SyncSessionTest {
         override val rescans = RescanSlot(scope.backgroundScope)
     }
 
-    private fun session(host: SessionHost) = SyncSession(
+    private fun session(host: SessionHost, applier: DeliveryApplierOptions = DeliveryApplierOptions()) = SyncSession(
         host, store, ModuleRegistry(listOf(module)), url(), "key", appVersion = "test",
         shizukuOk = { true }, onConflict = {}, alert = {}, cacheDir = tmp.newFolder(), platform = "android",
-        sessionFlows = SessionFlows(),
+        sessionFlows = SessionFlows(), applier = applier,
     )
 
     private fun fs() = LocalFs().apply { packages.add("com.fake.emu") }
@@ -200,6 +204,44 @@ class SyncSessionTest {
         settle("the session to end") { r.isCompleted }
         val e = r.await().exceptionOrNull()
         assertTrue("$e", e is FsUnavailableException)
+        assertFalse(s.isLive)
+    }
+
+    @Test fun backups_go_under_the_configured_root() = runTest {
+        autoApply(true)
+        File(root, "saves/G2").mkdirs()
+        File(root, "saves/G2/a.sav").apply { writeText("old"); setLastModified(5_000) }
+        val dir = "$root/saves/G2"
+        val h = Manifests.hash(Manifests.build(LocalFs(), dir, listOf("a.sav")))
+        store.put(ItemKey.of("fake", "Save", "G2", "", ""), ItemState("old", h, h))
+        deliveries = listOf(saveDelivery("d1", "G2", "a.sav", "new"))
+        val backups = tmp.newFolder("my-backups")
+        val s = session(FakeHost(fs(), this), DeliveryApplierOptions(backupsRoot = backups.path))
+        backgroundScope.launch { s.run() }
+        settle("the apply") { acks.isNotEmpty() }
+        assertEquals("new", File(root, "saves/G2/a.sav").readText())
+        val saved = backups.walkTopDown().filter { it.isFile }.toList()
+        assertEquals(listOf("old"), saved.map { it.readText() })
+        assertTrue(saved.single().path, saved.single().path.startsWith("${backups.path}/fake/"))
+    }
+
+    @Test fun fs_unavailable_on_a_later_monitor_probe_ends_run() = runTest {
+        var broken = false
+        val flaky = object : LocalFs() {
+            override fun isAnyProcessAlive(pkgs: Collection<String>): Boolean {
+                if (broken) throw FsUnavailableException("shell died")
+                return super.isAnyProcessAlive(pkgs)
+            }
+        }.apply { packages.add("com.fake.emu") }
+        val host = FakeHost(flaky, this)
+        val s = session(host)
+        val r = async { runCatching { s.run() } }
+        settle("the session") { s.isLive }
+        broken = true
+        testScheduler.advanceTimeBy(SyncConfig.monitorMillis * 2)
+        settle("the session to end") { r.isCompleted }
+        assertTrue("${r.await().exceptionOrNull()}", r.await().exceptionOrNull() is FsUnavailableException)
+        assertTrue("unwatched: $events", count("unwatch") >= 1)
         assertFalse(s.isLive)
     }
 }

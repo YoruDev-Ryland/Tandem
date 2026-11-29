@@ -101,6 +101,8 @@ val ProtocolJson = Json { ignoreUnknownKeys = true; explicitNulls = false }
     val core: String? = null,
     val manifest: List<ManifestEntry> = emptyList(),
     val missingLocalKeys: List<String>? = null,
+    /** For Save deliveries, the device that uploaded the version; null when unknown (older servers) or not a save. */
+    val fromDeviceName: String? = null,
 ) {
     val slotOrEmpty: String get() = slot ?: ""
     val coreOrEmpty: String get() = core ?: ""
