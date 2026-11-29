@@ -1,0 +1,432 @@
+package dev.tandem.desktop.service
+
+import dev.tandem.app.api.Api
+import dev.tandem.app.api.ApiException
+import dev.tandem.app.api.encodeKey
+import dev.tandem.app.api.encodeSegment
+import dev.tandem.app.api.isRevoked
+import dev.tandem.app.fs.Fs
+import dev.tandem.app.fs.FsUnavailableException
+import dev.tandem.app.model.ConflictReason
+import dev.tandem.app.model.ConflictRow
+import dev.tandem.app.model.DeviceStatusRequest
+import dev.tandem.app.modules.ModuleRegistry
+import dev.tandem.app.modules.eden.EdenLayout
+import dev.tandem.app.modules.eden.EdenModule
+import dev.tandem.app.service.ReceivedAt
+import dev.tandem.app.service.RescanSlot
+import dev.tandem.app.service.SessionFlows
+import dev.tandem.app.service.SessionHost
+import dev.tandem.app.service.SyncActivity
+import dev.tandem.app.service.SyncSession
+import dev.tandem.app.sync.DeliveryApplierOptions
+import dev.tandem.app.sync.StateStore
+import dev.tandem.app.sync.WaitingDelivery
+import dev.tandem.desktop.fs.RecursiveWatcher
+import dev.tandem.desktop.tandemVersion
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+
+/**
+ * The Linux background service (`tandem service`): runs the shared [SyncSession] while this PC is signed in, not
+ * revoked and not paused, and is the session's [SessionHost] (plain files through [fs], recursive inotify watching, no
+ * screen, no Shizuku). It publishes [state] for the tray and window and tells the user what needs them through
+ * [NotificationPolicy].
+ *
+ * Files under [DesktopPaths.state]: state.json (the shared StateStore, holding only a fingerprint of the key),
+ * device.key (mode 0600), pause.json, settings.json, account.json. Backups go under `data/backups`.
+ *
+ * Structure like Android's SyncService: [run] supervises; every change of sign-in, pause or the settings a session
+ * is built from restarts the supervisor, which then starts a fresh session (whose first work is a full scan). A
+ * session that fails restarts after [restartDelayMillis]. Errors never end [run].
+ */
+class DesktopService(
+    private val paths: DesktopPaths,
+    private val api: (url: String, key: String) -> Api,
+    private val fs: Fs,
+    notifier: Notifications,
+    /** Wall-clock ms: the pause expiry, "since" and "recent" times, the unreachable rule. */
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Monotonic ms, for the delivery poll. */
+    private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val log: (String) -> Unit = { println(it) },
+    private val appVersion: String = tandemVersion(),
+    private val restartDelayMillis: Long = 5_000L,
+) {
+    @Serializable private data class Account(val deviceName: String? = null)
+
+    init { ensureDir(paths.state) }
+
+    private val store = StateStore(File(paths.state, "state.json"))
+    private val keyFile = KeyFile(File(paths.state, "device.key"))
+    private val pauseState = PauseState(File(paths.state, "pause.json"), clock)
+    private val settingsFile = File(paths.state, "settings.json")
+    private val accountFile = File(paths.state, "account.json")
+
+    /** autoApply lives in state.json (the session reads it there); the rest in settings.json. */
+    @Volatile private var settings: DesktopSettings =
+        (readJson(settingsFile, DesktopSettings.serializer()) ?: DesktopSettings()).copy(autoApply = store.settings.autoApply)
+    @Volatile private var deviceName: String? = readJson(accountFile, Account.serializer())?.deviceName
+
+    private val policy = NotificationPolicy(notifier).also { it.enabled = settings.notifications }
+    private val flows = SessionFlows()
+    private val reloads = MutableStateFlow(0)
+    private val needsYouAsks = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    @Volatile private var session: SyncSession? = null
+    @Volatile private var registry: ModuleRegistry = registryFor(settings)
+    @Volatile private var lastContact: Long? = null
+    @Volatile private var needsYou: List<NeedsYou> = emptyList()
+    /** The user signed out here: no "isn't signed in" notice for that. */
+    @Volatile private var userSignedOut = false
+    private lateinit var rescans: RescanSlot
+
+    /** Delivery id -> when it was first seen waiting. */
+    private val waitingSince = ConcurrentHashMap<String, Long>()
+    private val recent = ArrayDeque<RecentEvent>()
+    private val recentSeen = LinkedHashSet<String>()
+
+    private val stateFlow = MutableStateFlow(snapshot())
+    val state: StateFlow<ServiceState> get() = stateFlow
+
+    /** Runs the service until cancelled. Never returns normally. */
+    suspend fun run(): Nothing = coroutineScope {
+        rescans = RescanSlot(this)
+        log("service started (Tandem $appVersion)")
+        launch { flows.waiting.collect(::onWaiting) }
+        launch { flows.received.collect(::onReceived) }
+        launch { flows.running.collect { publish() } }
+        launch { flows.deliveryNudges.collect { askNeedsYou() } }
+        launch { needsYouAsks.collect { refreshNeedsYou() } }
+        launch { every(TICK_MS) { publish() } }   // also feeds the unreachable rule while nothing else happens
+        launch { every(NEEDS_YOU_MS) { askNeedsYou() } }
+        reloads.collectLatest { supervise() }
+        awaitCancellation()
+    }
+
+    /** "Sync now": a full scan in the running session. */
+    fun syncNow() {
+        if (session?.requestScan() != true) log("sync now: no sync session is running")
+    }
+
+    /** Pauses syncing for [millis]: the session ends now and a new one starts (with a full scan) when it expires. */
+    fun pause(millis: Long) {
+        pauseState.pause(millis)
+        log("paused for ${millis / 60_000} min")
+        reload()
+    }
+
+    fun resume() {
+        pauseState.resume()
+        log("resumed")
+        reload()
+    }
+
+    /**
+     * Signs this PC in with device [key] on [url] (from a login or a pairing; [deviceId] when the answer had it, else
+     * it is asked of the server later). The key goes to device.key (0600); what this PC knew of another sign-in is
+     * forgotten at the next session start.
+     */
+    @Synchronized
+    fun setCredentials(url: String, key: String, deviceName: String, deviceId: String? = null) {
+        keyFile.write(key)
+        store.signIn(url.trimEnd('/'), keyId(key), deviceId.orEmpty(), registry.all().map { it.emulatorId })
+        this.deviceName = deviceName
+        writeJsonAtomic(accountFile, Account.serializer(), Account(deviceName))
+        userSignedOut = false
+        needsYou = emptyList()
+        policy.signedIn()
+        log("signed in to ${url.trimEnd('/')} as $deviceName")
+        reload()
+    }
+
+    @Synchronized
+    fun signOut() {
+        store.signOut(registry.all().map { it.emulatorId })
+        keyFile.delete()
+        deviceName = null
+        accountFile.delete()
+        userSignedOut = true
+        needsYou = emptyList()
+        log("signed out")
+        reload()
+    }
+
+    @Synchronized
+    fun updateSettings(s: DesktopSettings) {
+        val old = settings
+        writeJsonAtomic(settingsFile, DesktopSettings.serializer(), s)
+        if (store.settings.autoApply != s.autoApply) store.updateSettings { it.copy(autoApply = s.autoApply) }
+        settings = s
+        policy.enabled = s.notifications
+        if (old.edenFolder != s.edenFolder) registry = registryFor(s)
+        // The session is built from both: a new one picks them up.
+        if (old.autoApply != s.autoApply || old.edenFolder != s.edenFolder) reload()
+        publish()
+    }
+
+    // ---- supervision ----
+
+    private fun reload() {
+        reloads.update { it + 1 }
+        publish()
+    }
+
+    /** One supervisor pass: waits while signed out, revoked or paused; otherwise runs sessions, restarting failed ones. */
+    private suspend fun supervise(): Nothing {
+        while (true) {
+            // The previous session has ended (collectLatest joins it): forgets recorded since can no longer be undone.
+            store.applyPendingForget().takeIf { it.isNotEmpty() }?.let { log("forgot what this PC knew of ${it.sorted()}") }
+            val creds = credentials()
+            if (creds == null) {
+                policy.forgetOutage()
+                log("not signed in: open Tandem to sign in")
+                if (!userSignedOut) policy.signedOut()
+                publish()
+                awaitCancellation()
+            }
+            if (store.revoked) {
+                policy.forgetOutage()
+                log("this PC was removed from the server: not syncing")
+                publish()
+                awaitCancellation()
+            }
+            if (pauseState.isPaused()) {
+                policy.forgetOutage()
+                log("paused until ${pauseState.untilMillis}")
+                publish()
+                // In steps, so a wall-clock jump (suspend, resume) is noticed within a minute.
+                while (true) {
+                    val left = (pauseState.untilMillis ?: break) - clock()
+                    delay(left.coerceIn(1, PAUSE_STEP_MS))
+                }
+                pauseState.resume()
+                log("pause ended")
+                continue
+            }
+            try {
+                runSession(creds.first, creds.second)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FsUnavailableException) {
+                log("file access failed (${e.message}); restarting in ${restartDelayMillis / 1000} s")
+            } catch (e: Throwable) {
+                log("session failed: ${e.javaClass.simpleName}: ${e.message}; restarting in ${restartDelayMillis / 1000} s")
+            }
+            publish()
+            delay(restartDelayMillis)
+        }
+    }
+
+    private suspend fun runSession(url: String, key: String): Nothing {
+        val host = Host(key)
+        val sess = SyncSession(
+            host, store, registry, url, key,
+            appVersion = appVersion,
+            shizukuOk = { true },   // there is no Shizuku on Linux
+            onConflict = { askNeedsYou() },
+            alert = log,            // the policy tells the user about waiting saves
+            cacheDir = File(paths.data, "cache"),
+            platform = "linux",
+            sessionFlows = flows,
+            applier = DeliveryApplierOptions(
+                configAndVault = false,
+                vaultRoot = File(paths.data, "vault").path,   // never written on Linux
+                backupsRoot = File(paths.data, "backups").path,
+            ),
+        )
+        session = sess
+        try {
+            sess.run()
+        } finally {
+            host.close()
+            if (session === sess) session = null
+        }
+    }
+
+    /** The server and key to sync with, or null when not signed in (or device.key isn't the key state.json signed in with). */
+    private fun credentials(): Pair<String, String>? {
+        val url = store.serverUrl?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
+        val key = keyFile.read() ?: return null
+        if (store.deviceKey != keyId(key)) {
+            log("device.key isn't the key this PC signed in with: not syncing")
+            return null
+        }
+        return url to key
+    }
+
+    private fun registryFor(s: DesktopSettings) = ModuleRegistry(listOf(EdenModule(EdenLayout.Linux(
+        paths.home.path, paths.dataHome.path, paths.configHome.path, s.edenFolder?.takeIf { it.isNotBlank() }))))
+
+    /** 401 device_revoked for [key]: remember it, say so once, and stop syncing until a new sign-in. */
+    private fun onRevoked(key: String) {
+        if (keyFile.read() != key) return   // a late answer for a key a new sign-in replaced
+        if (store.markRevoked(keyId(key))) {
+            log("the server says this PC was removed: sync stopped")
+            policy.revoked()
+        }
+        reload()
+    }
+
+    // ---- what the session publishes ----
+
+    private fun onWaiting(list: List<WaitingDelivery>) {
+        val now = clock()
+        for (w in list) waitingSince.putIfAbsent(w.deliveryId, now)
+        if (waitingSince.size > 200 && list.isNotEmpty()) waitingSince.keys.retainAll(list.map { it.deliveryId }.toSet())
+        policy.waiting(list)
+        publish()
+    }
+
+    private fun onReceived(list: List<ReceivedAt>) {
+        synchronized(recent) {
+            for (r in list) {
+                val d = r.delivery
+                if (!recentSeen.add(d.deliveryId)) continue
+                if (recentSeen.size > 200) recentSeen.remove(recentSeen.first())
+                val game = d.displayName ?: d.gameKey ?: "A save"
+                recent.addLast(RecentEvent(if (d.fromDeviceName != null) "$game arrived from ${d.fromDeviceName}" else "$game arrived", clock()))
+                while (recent.size > MAX_RECENT) recent.removeFirst()
+            }
+        }
+        publish()
+    }
+
+    private fun askNeedsYou() {
+        needsYouAsks.tryEmit(Unit)
+    }
+
+    /** The open conflicts this PC has a side in, from the server's conflicts list (the Android Conflicts screen's). */
+    private suspend fun refreshNeedsYou() {
+        if (session?.isLive != true) return
+        val (url, key) = credentials() ?: return
+        try {
+            val a = api(url, key)
+            val me = store.deviceId?.takeIf { it.isNotBlank() } ?: a.me().id.also { store.deviceId = it }
+            val mine = a.conflicts().filter { r -> r.sides.size >= 2 && r.sides.any { it.deviceId == me } }
+            val list = mine.map { it.itemId to needsYouOf(it) }
+            needsYou = list.map { it.second }
+            policy.needsYou(list)
+            publish()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            if (e.isRevoked) onRevoked(key) else log("conflicts check failed: ${e.status} ${e.code}")
+        } catch (e: Exception) {
+            log("conflicts check failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun needsYouOf(r: ConflictRow) = NeedsYou(
+        kind = if (r.reason == ConflictReason.FirstSync) "firstSync" else "conflict",
+        title = r.displayName ?: r.gameKey,
+        webPath = "/games/${encodeSegment(r.emulatorId)}/${encodeKey(r.gameKey)}/conflict",
+    )
+
+    // ---- state ----
+
+    @Synchronized
+    private fun publish() {
+        policy.reachability(session?.online, clock())
+        stateFlow.value = snapshot()
+    }
+
+    private fun snapshot(): ServiceState {
+        val sess = session
+        val engine = sess?.engine
+        val counts = engine?.itemCounts().orEmpty()
+        val running = flows.running.value
+        val now = clock()
+        return ServiceState(
+            signedIn = !store.serverUrl.isNullOrBlank() && store.deviceKey != null && keyFile.read() != null,
+            serverUrl = store.serverUrl,
+            deviceName = deviceName,
+            online = sess?.online,
+            lastCheckMillis = lastContact ?: store.lastSyncedAt,
+            pausedUntilMillis = pauseState.untilMillis,
+            revoked = store.revoked,
+            needsYou = needsYou,
+            waiting = flows.waiting.value.map {
+                Waiting(it.displayName ?: it.gameKey ?: "A save", it.fromDeviceName, waitingSince[it.deliveryId] ?: now)
+            },
+            recent = synchronized(recent) { recent.toList() },
+            emulators = engine?.detectedEmulators().orEmpty().map { d ->
+                EmulatorRow(d.emulatorId, registry.byId(d.emulatorId)?.displayName ?: d.emulatorId, d.dataRoot,
+                    counts[d.emulatorId] ?: 0, d.emulatorId in running)
+            },
+            settings = settings,
+            appVersion = appVersion,
+        )
+    }
+
+    /** One session's host: its watcher and its key; the rest is the service's. */
+    private inner class Host(private val key: String) : SessionHost {
+        override val fs: Fs get() = this@DesktopService.fs
+        private val lock = Any()
+        private var watcher: RecursiveWatcher? = null
+        @Volatile private var onChanged: ((String) -> Unit)? = null
+
+        /** Replaces the previous watch: [RecursiveWatcher.watch] adds, so everything is unwatched first. */
+        override fun watch(dirs: List<String>, onChanged: (dir: String) -> Unit) = synchronized(lock) {
+            val w = watcher ?: RecursiveWatcher { dir -> this.onChanged?.invoke(dir) }.also { watcher = it }
+            w.unwatchAll()
+            this.onChanged = onChanged
+            w.watch(dirs)
+        }
+
+        override fun unwatchAll() = synchronized(lock) { watcher?.unwatchAll() ?: Unit }
+
+        fun close() = synchronized(lock) {
+            watcher?.close()
+            watcher = null
+            onChanged = null
+        }
+
+        override fun screenOn() = true   // nothing tells a desktop's idle apart from play: monitor at the normal pace
+        override fun elapsedRealtime() = elapsed()
+        override fun log(msg: String) = this@DesktopService.log(msg)
+        override fun publish() = this@DesktopService.publish()
+        override fun synced() {
+            val now = clock()
+            lastContact = now
+            runCatching { store.markSynced(now) }
+        }
+        override fun scanFinished(succeeded: Boolean) {
+            if (!succeeded) log("full scan left work for later")
+        }
+        override fun statusAccepted(req: DeviceStatusRequest) {
+            lastContact = clock()
+        }
+        override fun onRevoked(key: String) = this@DesktopService.onRevoked(key)
+        override fun sessionStarted() = askNeedsYou()
+        override suspend fun installUpdateIfIdle(activity: () -> SyncActivity) {}   // the desktop updater is separate
+        override fun versionOf(pkg: String): String? = null   // Eden's version isn't known from its files
+        override val rescans: RescanSlot get() = this@DesktopService.rescans
+    }
+
+    private suspend fun every(ms: Long, f: () -> Unit) {
+        while (true) {
+            delay(ms)
+            f()
+        }
+    }
+
+    private companion object {
+        const val TICK_MS = 60_000L
+        const val NEEDS_YOU_MS = 5 * 60_000L
+        const val PAUSE_STEP_MS = 60_000L
+        const val MAX_RECENT = 10
+    }
+}
