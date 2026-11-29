@@ -94,7 +94,7 @@ class DesktopService(
     private val signedInMark = File(paths.state, "signed-in")
     /** The Eden data folder the sync state was learnt from (eden-root): a switch forgets it first. */
     private val edenPin = DataRootPin(File(paths.state, "eden-root"), forget = { store.queueForget(listOf(EDEN)) },
-        restart = ::reload, log = { log(it) })
+        restart = ::reload, pending = { EDEN in store.pendingForget }, log = { log(it) })
 
     /** autoApply lives in state.json (the session reads it there); the rest in settings.json. */
     @Volatile private var settings: DesktopSettings =

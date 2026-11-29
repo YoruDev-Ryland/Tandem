@@ -15,12 +15,16 @@ import java.io.IOException
  * one, [forget] queues the emulator to be forgotten (as Android's variant switch does), the new folder is recorded,
  * [restart] ends the session, and this detection fails (an IOException: the scan skips the emulator, a delivery stays
  * un-acked). The next session forgets first and syncs the new folder as a first sync under the server's review.
- * A PC that never recorded a folder (first run, an older version) records the one it finds.
+ * While the forget is queued ([pending]) every detection fails, so a second delivery in the ending session can't
+ * slip through once the new folder is recorded. A PC that never recorded a folder (first run, an older version)
+ * records the one it finds.
  */
 internal class DataRootPin(
     private val file: File,
     private val forget: () -> Unit,
     private val restart: () -> Unit,
+    /** True while this emulator's forget is queued, not yet applied by a session start. */
+    private val pending: () -> Boolean,
     private val log: (String) -> Unit,
 ) {
     private val lock = Any()
@@ -40,6 +44,10 @@ internal class DataRootPin(
     }
 
     private fun check(gen: Int, id: String, root: String) = synchronized(lock) {
+        // Until a session start applies the queued forget, the state still describes the old folder: every detection
+        // in the ending session refuses (a second delivery in the same pass, a guard made before a reset), not only
+        // the one that saw the switch, so nothing reaches an upload or a write against the old base.
+        if (pending()) throw IOException("$id's data folder changed: waiting for the session to restart")
         if (gen != generation) return
         val was = pinned
         if (was == root) return
