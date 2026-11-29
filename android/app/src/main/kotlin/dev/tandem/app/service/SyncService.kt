@@ -226,7 +226,11 @@ class SyncService : Service() {
             sessionFlows = AppGraph.sessionFlows,
         )
         session = sess
-        sess.run()
+        try {
+            sess.run()
+        } finally {
+            if (session === sess) session = null
+        }
     }
 
     /** One session's host: its shell-backed [fs], and the server and key it signed in with; the rest is this service's. */
