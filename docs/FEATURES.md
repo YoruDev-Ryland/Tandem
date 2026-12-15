@@ -1,6 +1,6 @@
 # Tandem feature list
 
-As of 2026-11-29. Tandem 0.1.4 is released; 0.2.0 (the Linux client) is in progress.
+As of 2026-12-15. Tandem 0.2.0 is released, with the first Linux client.
 Checked items are shipped; unchecked items are planned. Tick items as they
 ship and add new ones under the section they belong to.
 
@@ -95,7 +95,7 @@ All seven sync on Android today. Linux is starting with Eden saves.
 - [x] Window from the tray: one status sheet with what needs you, what is waiting and recent events (no library shelf yet)
 - [x] Desktop notifications (save waiting for Eden to close, conflict, sign-in problem)
 - [x] Web UI shows a Linux device sensibly (no Shizuku line)
-- [x] Install and update the Linux client from GitHub releases (first release pending)
+- [x] Install and update the Linux client from GitHub releases (0.2.0)
 
 ### After that
 
