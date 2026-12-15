@@ -13,6 +13,8 @@
   "handheld". Deliveries name the device they came from.
 - **Shared sync code.** The sync engine moved into a shared module used by the Android app and the Linux app. The
   handhelds behave as before.
+- **The library switches emulator with L2/R2** on the handhelds, like the sub-tabs on Activity and Settings; up and
+  down no longer do.
 - **Releases carry the AppImage**, with its `.sha256` and an Ed25519 `.sig`; the release job needs the new
   `LINUX_UPDATE_SIGNING_KEY` secret.
 

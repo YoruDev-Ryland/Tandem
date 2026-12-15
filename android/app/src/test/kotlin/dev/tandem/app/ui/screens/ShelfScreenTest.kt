@@ -124,18 +124,27 @@ class ShelfScreenTest {
         assertEquals(Cue.Reject, cues.last())
     }
 
-    @Test fun down_switches_emulator_and_restores_cursor() {
+    @Test fun triggers_switch_emulator_and_restore_cursor() {
         show(shelfSample())
         repeat(3) { compose.key(KeyEvent.KEYCODE_DPAD_RIGHT) }
         assertEquals("Skies of Arcadia Legends", cardTitle())
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         assertEquals("Final Fantasy IV Advance", cardTitle())   // RetroArch: the conflict first
         compose.onNodeWithText("10 games").assertExists()
         compose.key(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.key(KeyEvent.KEYCODE_DPAD_UP)
+        compose.key(KeyEvent.KEYCODE_BUTTON_L2)
         assertEquals("Skies of Arcadia Legends", cardTitle())
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         assertEquals("Castlevania - Aria of Sorrow", cardTitle())
+    }
+
+    @Test fun up_and_down_do_not_switch_emulator() {
+        // L2/R2 switch emulator, as they switch the sub-tabs on Activity and Settings.
+        show(shelfSample())
+        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_DPAD_UP)
+        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("10 games").assertDoesNotExist()
     }
 
     @Test fun tapping_a_spine_moves_the_cursor_and_tapping_the_card_opens_it() {
@@ -166,7 +175,7 @@ class ShelfScreenTest {
         val asked = mutableListOf<String>()
         show(shelfSample(), DeviceActions(settings = { asked += it }))
         compose.key(KeyEvent.KEYCODE_BUTTON_Y)
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         compose.key(KeyEvent.KEYCODE_BUTTON_Y)
         assertEquals(listOf("dolphin", "retroarch"), asked)
     }
@@ -268,7 +277,7 @@ class ShelfScreenTest {
         show(shelfSample())
         // Dolphin: the cursor is on Medal of Honor: Rising Sun; the rest are spines.
         for (k in listOf("GPVE01", "RMGE", "SOUE")) assertRatio(k, 0.074f)
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         for (k in listOf("snes/Chrono Trigger", "gb/Tetris", "md/Sonic the Hedgehog 2")) assertRatio(k, 0.10f)
     }
 
@@ -283,7 +292,7 @@ class ShelfScreenTest {
     @Test fun mixed_widths_align_rail_and_cursor() {
         val mystery = shelfGame("retroarch", "retroarch/Mystery", "Zz Mystery", Newest, Newest)
         show(shelfSample(dolphinGames + retroarchGames + mystery))
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         // The conflict comes first, so the cursor starts on it.
         assertEquals("Final Fantasy IV Advance", cardTitle())
         assertRatio("retroarch/Mystery", 0.10f)
@@ -297,7 +306,7 @@ class ShelfScreenTest {
         val cover = android.graphics.Bitmap.createBitmap(40, 56, android.graphics.Bitmap.Config.ARGB_8888)
             .apply { eraseColor(android.graphics.Color.rgb(30, 160, 60)) }.asImageBitmap()
         show(shelfSample(), spineArt = { s -> if (s.gameKey == "gb/Tetris") SpineImages(cover = cover) else SpineImages() })
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
         compose.onNodeWithTag("spine-band:gb/Tetris", useUnmergedTree = true).assertExists()
         compose.onNode(hasText("GAME BOY") and hasTestTag("spine-band-name:gb/Tetris"), useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("spine-cover:gb/Tetris", useUnmergedTree = true).assertExists()
@@ -332,8 +341,8 @@ class ShelfScreenTest {
 
     @Test fun empty_emulator_shows_empty_line() {
         show(shelfSample())
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.key(KeyEvent.KEYCODE_DPAD_DOWN)   // melonDS: not set up, no games
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)
+        compose.key(KeyEvent.KEYCODE_BUTTON_R2)   // melonDS: not set up, no games
         compose.onNodeWithText("No games for melonDS yet.").assertExists()
         compose.onNodeWithText("· not set up").assertExists()
         compose.onNodeWithTag("card").assertDoesNotExist()
