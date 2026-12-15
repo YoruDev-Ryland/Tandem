@@ -81,6 +81,20 @@ public class DeliveryTests
             .Select(s => (Guid?)s.KnownVersionId).SingleOrDefaultAsync());
 
     [Fact]
+    public async Task Save_delivery_names_the_uploading_device()
+    {
+        using var factory = NewFactory();
+        var (a, _) = await factory.Register("a@example.com", deviceName: "Odin");
+        var (thor, _) = await factory.PairSecondDevice(a, "Thor");
+        var (odin, _) = await factory.PairSecondDevice(a, "Deck");
+        await Install(thor, Sword);
+        await Install(odin, Sword);
+        await Upload(thor, Req(await Files(thor, "v1"), null));
+
+        Assert.Equal("Thor", Assert.Single(await Deliveries(odin)).FromDeviceName);
+    }
+
+    [Fact]
     public async Task Head_change_delivers_only_to_devices_with_game_installed()
     {
         using var factory = NewFactory();

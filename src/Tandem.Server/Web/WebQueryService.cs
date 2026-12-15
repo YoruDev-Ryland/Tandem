@@ -43,7 +43,7 @@ public sealed class WebQueryService(TandemDbContext db, TimeProvider time, GameS
         var open = db.SaveVersions.Where(v => itemIds.Contains(v.ItemId) && v.ConflictReason != null && !v.Resolved);
         var concurrent = await open.CountAsync(v => v.ConflictReason == ConflictReason.Concurrent, ct);
         var firstSync = await open.Where(v => v.ConflictReason == ConflictReason.FirstSync).Select(v => v.ItemId).Distinct().CountAsync(ct);
-        var shizuku = await ActiveDevices(userId).Where(d => d.ShizukuOk == false).Select(d => d.Id).ToListAsync(ct);
+        var shizuku = await ActiveDevices(userId).Where(d => d.ShizukuOk == false && d.Platform != DeviceService.LinuxPlatform).Select(d => d.Id).ToListAsync(ct);
         var since = time.GetUtcNow().AddHours(-24);
         var userDevices = db.Devices.Where(d => d.UserId == userId).Select(d => d.Id);
         var failed = await db.Deliveries.CountAsync(d => userDevices.Contains(d.DeviceId) && d.Result == DeliveryResult.Failed && d.AckedUtc >= since, ct);

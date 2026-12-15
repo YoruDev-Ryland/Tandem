@@ -198,8 +198,9 @@ fun ShelfScreen(
                     if (to in spines.indices) { cues?.cue(Cue.Move); moveTo(to) } else cues?.cue(Cue.Reject)   // no wrap
                     true
                 }
-                Action.Up, Action.Down -> {
-                    val to = emuAt + if (a == Action.Down) 1 else -1
+                // The emulators are the shelf's sub-tabs: L2/R2, as on Activity and Settings.
+                Action.L2, Action.R2 -> {
+                    val to = emuAt + if (a == Action.R2) 1 else -1
                     if (to in ui.shelves.indices) { cues?.cue(Cue.Move); switchTo(to) } else cues?.cue(Cue.Reject)
                     true
                 }
@@ -228,7 +229,7 @@ fun ShelfScreen(
 }
 
 /**
- * The emulators, in module order, between the Up and Down glyphs. The current one is inverted like the cursor, with
+ * The emulators, in module order, between the L2 and R2 glyphs (they switch them, like sub-tabs elsewhere). The current one is inverted like the cursor, with
  * its state after it in its tone; one not set up here is dimmed. The current shelf's game count sits at the right.
  */
 @Composable
@@ -241,7 +242,7 @@ private fun Strip(ui: ShelfUi, at: Int, onTab: (Int) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Glyph(Action.Up)
+            Glyph(Action.L2)
             ui.tabs.forEachIndexed { i, t ->
                 val on = i == at
                 Row(
@@ -275,7 +276,7 @@ private fun Strip(ui: ShelfUi, at: Int, onTab: (Int) -> Unit) {
                     }
                 }
             }
-            Glyph(Action.Down)
+            Glyph(Action.R2)
         }
         if (ui.signedIn && ui.loaded && current.count > 0) {
             BasicText(

@@ -8,6 +8,7 @@ export const odin: DeviceSummary = { id: ODIN_ID, name: "Odin 3", platform: "And
 export const thor: DeviceSummary = { id: "d-thor", name: "Thor", platform: "Android", lastSeenUtc: MIN_AGO, shizukuOk: true, isCurrent: false, runningEmulators: ["eden"] };
 export const ayn: DeviceSummary = { id: "d-ayn", name: "Ayn", platform: "Android", lastSeenUtc: "2026-11-20T11:00:00Z", shizukuOk: true, isCurrent: false, runningEmulators: [] };
 export const noShizuku: DeviceSummary = { id: "d-rp", name: "Retroid", platform: "Android", lastSeenUtc: MIN_AGO, shizukuOk: false, isCurrent: false, runningEmulators: [] };
+export const deck: DeviceSummary = { id: "d-deck", name: "Deck", platform: "linux", lastSeenUtc: MIN_AGO, shizukuOk: false, isCurrent: false, runningEmulators: [] };
 export const devices = [odin, thor, ayn, noShizuku];
 
 export const odinDetail: DeviceDetail = {

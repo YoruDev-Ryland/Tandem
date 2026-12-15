@@ -5,7 +5,8 @@
 **Your emulator saves, on every handheld you own.**
 
 A self-hosted server and an Android app that keep saves, save states and emulator settings in step between your
-Android handhelds, with a full version history and a web UI to see and settle everything.
+Android handhelds, with a full version history and a web UI to see and settle everything. A Linux PC can join them
+too, for Eden saves.
 
 [![Latest release](https://img.shields.io/github/v/release/YoruDev-Ryland/Tandem?label=release&color=c9a06a)](https://github.com/YoruDev-Ryland/Tandem/releases/latest)
 [![Server image](https://img.shields.io/badge/image-ghcr.io%2Fyorudev--ryland%2Ftandem-3fa7c2)](https://github.com/YoruDev-Ryland/Tandem/pkgs/container/tandem)
@@ -34,21 +35,26 @@ Android handhelds, with a full version history and a web UI to see and settle ev
 - **Vault.** Keep BIOS files, firmware and other system files in one place and send them to a device when you set it up.
 - **A shelf of your games.** The app and the web UI show your library as a shelf of case spines, real ones where the
   game has them, with each device's sync state under every game.
+- **Linux PC too.** One AppImage syncs Eden saves from a Linux desktop, with a tray icon, a small status window and
+  desktop notifications. See [Linux PC](#linux-pc).
 - **Self-hosted and private.** One container and one data volume. No accounts anywhere but your own server.
 - **Keeps itself up to date.** The app installs new releases from GitHub by itself, silently when Shizuku is running.
+  The Linux app does the same, after checking each release's signature.
 - **Made for a controller.** Every screen of the app works with the D-pad and face buttons.
 
 ## Supported emulators
 
-| Emulator | System | Saves | States | Settings |
-| :--- | :--- | :---: | :---: | :---: |
-| [RetroArch](https://www.retroarch.com) | Game Boy, GBA, NES, SNES, N64, Genesis, PlayStation and more | ✓ | ✓ | ✓ |
-| [Dolphin](https://dolphin-emu.org) | GameCube, Wii | ✓ | ✓ | ✓ |
-| [melonDS](https://github.com/rafaelvcaetano/melonDS-android) | Nintendo DS | ✓ | ✓ | ✓ |
-| [Azahar](https://azahar-emu.org) | Nintendo 3DS | ✓ | ✓ | ✓ |
-| [PPSSPP](https://www.ppsspp.org) | PSP | ✓ | ✓ | ✓ |
-| [Eden](https://eden-emu.dev) | Switch | ✓ |  | ✓ |
-| [Vita3K](https://vita3k.org) | PS Vita | ✓ |  | ✓ |
+| Emulator | System | Saves | States | Settings | Linux PC |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| [RetroArch](https://www.retroarch.com) | Game Boy, GBA, NES, SNES, N64, Genesis, PlayStation and more | ✓ | ✓ | ✓ | — |
+| [Dolphin](https://dolphin-emu.org) | GameCube, Wii | ✓ | ✓ | ✓ | — |
+| [melonDS](https://github.com/rafaelvcaetano/melonDS-android) | Nintendo DS | ✓ | ✓ | ✓ | — |
+| [Azahar](https://azahar-emu.org) | Nintendo 3DS | ✓ | ✓ | ✓ | — |
+| [PPSSPP](https://www.ppsspp.org) | PSP | ✓ | ✓ | ✓ | — |
+| [Eden](https://eden-emu.dev) | Switch | ✓ |  | ✓ | ✓ (saves) |
+| [Vita3K](https://vita3k.org) | PS Vita | ✓ |  | ✓ | — |
+
+On a Linux PC only Eden saves sync for now. Eden's settings and the other emulators are planned.
 
 Tandem only moves your own save files. It contains no games, BIOS files or keys, and never copies an emulator's keys
 or system data off a device.
@@ -78,6 +84,7 @@ running. The **web UI** shows your games, devices, conflicts, configs and activi
 | **Server** | Any machine that runs Docker (x86-64 or ARM64): a NAS, a home server, a Raspberry Pi 4/5 or a small VPS |
 | **Handhelds** | Android 13 or newer |
 | **Shizuku** | [Shizuku](https://shizuku.rikka.app) on every handheld: Android only lets apps reach other apps' save folders through it |
+| **Linux PC** | x86_64 with a desktop session. systemd user services are recommended (without them Tandem falls back to an autostart entry). The tray icon needs a StatusNotifierItem host: KDE Plasma has one, GNOME needs the AppIndicator extension. FUSE is needed to run an AppImage |
 | **Network** | The handhelds need to reach the server: on your home network, over [Tailscale](https://tailscale.com), or at a domain with HTTPS |
 
 Tested on the AYN Thor and the AYN Odin 3. Any Android 13+ handheld with Shizuku should work; if you try another one,
@@ -141,9 +148,43 @@ Then decide how your devices will reach it: see [Choosing how devices reach the 
 
 Once you trust the setup, turn on **auto-apply** so incoming saves are written without asking.
 
+### Linux PC
+
+Optional. The Linux app syncs Eden's saves between a PC and your handhelds, with the same rules as the app: nothing
+is written while Eden runs, and whatever is replaced is backed up first.
+
+1. Download **Tandem-x86_64.AppImage** from the [latest release](https://github.com/YoruDev-Ryland/Tandem/releases/latest),
+   make it executable (`chmod +x Tandem-x86_64.AppImage`) and run it.
+2. A window walks through four steps: the server's address, a pairing code from **Devices → Pair a new device** (or an
+   email and password), the Eden installation it found, and three choices (start at login, tray icon, app menu entry),
+   all on by default.
+3. **Finish** installs Tandem. It puts the AppImage at `~/.local/share/tandem/Tandem.AppImage`, a systemd user
+   service `tandem.service` (it runs the sync, so it keeps going with no window or tray open), autostart entries and an
+   app-menu entry. Nothing needs root. After that you can delete the downloaded file.
+
+What syncs: Eden saves only. Settings, configs and the Vault aren't synced on Linux yet, and the server refuses them
+for a Linux device. Tandem finds Eden's AppImage, distro and Flatpak installs; if yours is somewhere else, use
+**Settings › Change folder** and pick Eden's data folder (the one that holds `nand`).
+
+- **Tray and window.** The tray icon shows synced, waiting, a problem or paused. Its menu opens the window and the web
+  UI, syncs now and pauses syncing for an hour. The window shows what needs you, what is waiting for Eden to close,
+  recent events and Eden's folder. Closing either never stops syncing.
+- **Notifications.** A desktop notice when a save waits for Eden to close, when two saves conflict, when the PC is
+  signed out, and when the server has been unreachable for 30 minutes. Nothing for routine syncs. Settings can turn
+  them off.
+- **Updates.** The app checks GitHub for a new release, verifies its signature against a key built into the app, and
+  installs it when nothing is syncing. **Settings › Check now** checks at once, and automatic installs can be switched
+  off there.
+- **Uninstall.** **Settings › Uninstall** removes the service, the autostart and menu entries and the installed
+  copy. It keeps `~/.local/state/tandem` and the backups of replaced saves. The PC stays listed on the server until you
+  remove it under **Devices** in the web UI.
+- **Fractional scaling.** The window runs through XWayland, so on Wayland with fractional scaling it can look slightly
+  soft.
+- **Logs.** `journalctl --user -u tandem`.
+
 ### Updates
 
-- **App:** Tandem checks GitHub for a new release a few times a day and installs it when nothing is syncing: silently
+- **Android app:** Tandem checks GitHub for a new release a few times a day and installs it when nothing is syncing: silently
   while Shizuku runs, otherwise with Android's usual install prompt. **Settings → Account** shows the version, has
   **Check now**, and can switch automatic installs off.
 - **Server:** back up first (see [Backup](#backup)), then `docker compose pull && docker compose up -d`. Database
@@ -300,6 +341,9 @@ Restore refuses to run on a server that already has accounts or files.
 | The app says **Shizuku is off** | Start Shizuku again (it stops at every reboot unless the device is rooted), then reopen Tandem. |
 | Saves stop syncing in the background | Set Tandem's battery use to **Unrestricted** and allow its notification. |
 | A game shows up twice | Two different file names (for example `Game (USA)` and `Game`) are two games to Tandem. Keep the file the emulator uses, remove the other from the device, then delete the extra game on the web. Its saves go to Lost & found. |
+| The Linux tray icon is missing | GNOME has no tray by default: install the AppIndicator extension. The window and syncing work without it. |
+| The window says **Tandem isn't syncing** | The service isn't running. Choose **Start syncing**, or look at `systemctl --user status tandem` and `journalctl --user -u tandem`. |
+| Eden is installed in a custom folder (Linux) | **Settings › Change folder** and pick Eden's data folder, the one that holds `nand`. |
 | A save didn't arrive | Incoming saves wait while that emulator is running. Close the emulator, or check **Activity** for what's waiting. |
 | *storage_full* errors | The server's disk is below `MIN_FREE_BYTES`. Free space or grow the volume. |
 | Pairing QR code points to the wrong address | Set `PUBLIC_URL` to the address the devices use, and `KNOWN_PROXIES` when behind a proxy. |
@@ -314,6 +358,7 @@ Everything needed to build the server image and the app is in this repository.
 | Server | [`src/`](src), [`tests/`](tests) | ASP.NET Core (.NET 10), EF Core with SQLite or Postgres |
 | Web UI | [`web/`](web) | Svelte 5, Vite, Vitest |
 | Android app | [`android/`](android) | Kotlin, Jetpack Compose, Robolectric |
+| Linux app | [`android/desktop/`](android/desktop) (the `:desktop` module) | Kotlin, Compose Desktop, D-Bus |
 
 **Server image** (builds the web UI too):
 
@@ -343,10 +388,24 @@ your own key, so it can't update over a release from this repository, and the in
 APKs signed with the installed app's key) leaves it alone. To point the updater at your own fork, build with
 `TANDEM_UPDATE_REPO=you/Tandem`.
 
+**Linux app** (a Temurin 21 JDK; other builds of Java 21 can produce a launcher that misbehaves, see the script's header):
+
+```sh
+cd android
+./gradlew :desktop:test
+JAVA_HOME=/path/to/temurin-21 desktop/packaging/build-appimage.sh   # desktop/build/appimage/Tandem-x86_64.AppImage
+```
+
+The AppImage is x86_64 only. The Linux updater installs only files signed with the private half of
+[`update-key.pub`](android/desktop/src/main/resources/update-key.pub). An AppImage you build yourself is not signed
+with that key, so it won't update over a release (a dev build never updates itself). To publish your own, make an
+Ed25519 key pair, replace `update-key.pub` with its public half and keep the private half as the secret below.
+
 **Releases** are made by pushing a `vX.Y.Z` tag: [`release.yml`](.github/workflows/release.yml) publishes the
-multi-arch image to `ghcr.io` and attaches the signed `tandem.apk` and its SHA-256 to the GitHub release. It needs the
-repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and
-`ANDROID_KEY_PASSWORD`.
+multi-arch image to `ghcr.io` and attaches the signed `tandem.apk` and its SHA-256 to the GitHub release, along with
+`Tandem-x86_64.AppImage`, its `.sha256` and its `.sig`. It needs the repository secrets `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`, and `LINUX_UPDATE_SIGNING_KEY` (the
+Ed25519 private key, PEM, that signs the AppImage).
 
 The API is described at `GET /v1/openapi.json` (send the header `Tandem-Protocol: 1`, as with every `/v1/` route).
 

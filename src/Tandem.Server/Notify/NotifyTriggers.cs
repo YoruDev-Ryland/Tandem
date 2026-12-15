@@ -114,7 +114,7 @@ public sealed class NotifyTriggers(IDomainEvents events, IServiceScopeFactory sc
         var db = scope.ServiceProvider.GetRequiredService<TandemDbContext>();
         var cutoff = time.GetUtcNow() - ShizukuGrace;
         // Filtered in memory: DateTimeOffset comparisons do not translate on every provider.
-        var due = (await db.Devices.Where(d => d.ShizukuOk == false && d.RevokedUtc == null && d.ShizukuOffNotifiedUtc == null
+        var due = (await db.Devices.Where(d => d.ShizukuOk == false && d.Platform != Devices.DeviceService.LinuxPlatform && d.RevokedUtc == null && d.ShizukuOffNotifiedUtc == null
                                                && d.ShizukuOffSinceUtc != null).ToListAsync(ct))
             .Where(d => d.ShizukuOffSinceUtc <= cutoff).ToList();
         if (due.Count == 0) return 0;

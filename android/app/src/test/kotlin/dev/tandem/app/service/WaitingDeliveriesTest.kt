@@ -5,7 +5,8 @@ import dev.tandem.app.fs.LocalFs
 import dev.tandem.app.model.*
 import dev.tandem.app.modules.*
 import dev.tandem.app.sync.DeliveryApplier
-import dev.tandem.app.sync.DeliveryApplierTest
+import dev.tandem.app.sync.DeliveryApplierOptions
+import dev.tandem.app.sync.FakeApi
 import dev.tandem.app.sync.ItemState
 import dev.tandem.app.sync.LocalBackups
 import dev.tandem.app.sync.StateStore
@@ -49,7 +50,7 @@ class WaitingDeliveriesTest {
             "$root/saves/$gameKey"
     }
 
-    private val api = DeliveryApplierTest.FakeApi()
+    private val api = FakeApi()
     private val root by lazy { tmp.newFolder("emu").path }
     private val store by lazy { StateStore(File(tmp.root, "state.json")) }
     private val none = DeviceSettings(emptyList(), emptyMap())
@@ -84,7 +85,7 @@ class WaitingDeliveriesTest {
         engine.fullScan()   // learns the game titles
         val applier = DeliveryApplier(fs, deliveriesApi, store, registry, engine, notifier = { notes += it }, settings = none,
             cacheDir = tmp.newFolder("cache"), backups = LocalBackups(tmp.newFolder("backups").path, clock = { 0L }),
-            vaultRoot = File(tmp.root, "vault").path, onWaiting = onWaiting)
+            options = DeliveryApplierOptions(vaultRoot = File(tmp.root, "vault").path), onWaiting = onWaiting)
         return engine to applier
     }
 

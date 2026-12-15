@@ -104,8 +104,8 @@ class Updater(
         val phase = when {
             debug -> UpdatePhase.Off
             transient != null -> transient!!
-            d.lastError != null -> UpdatePhase.Failed(d.lastError)
-            d.ready != null -> UpdatePhase.Ready(d.ready.versionName)
+            d.lastError != null -> UpdatePhase.Failed(d.lastError!!)
+            d.ready != null -> UpdatePhase.Ready(d.ready!!.versionName)
             d.lastCheckAt != null -> UpdatePhase.UpToDate
             else -> UpdatePhase.Unchecked
         }

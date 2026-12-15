@@ -54,7 +54,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,10 +108,91 @@ jobs:
           # The app's updater downloads tandem.apk and checks it against this file before installing.
           sha256sum tandem.apk | cut -d' ' -f1 > tandem.apk.sha256
           rm -f android/release.keystore android/keystore.properties
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: |
+            tandem.apk
+            tandem.apk.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the AppImage
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # v1.2.3 gives 1.2.3: the version the app reports and the updater compares to the release's name.
+          # The script fails unless the built AppImage's --version prints exactly that.
+          export TANDEM_VERSION_NAME="${TAG#v}"
+          android/desktop/packaging/build-appimage.sh "$PWD/Tandem-x86_64.AppImage"
+          # The desktop updater checks the download against this file (hex only, like tandem.apk.sha256).
+          sha256sum Tandem-x86_64.AppImage | cut -d' ' -f1 > Tandem-x86_64.AppImage.sha256
+      - name: Sign the AppImage
+        env:
+          SIGNING_KEY: ${{ secrets.LINUX_UPDATE_SIGNING_KEY }}
+        run: |
+          # Installed copies only replace themselves with an AppImage signed by this key (its public half is
+          # android/desktop/src/main/resources/update-key.pub), so an unsigned release would never reach them.
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "::error::The LINUX_UPDATE_SIGNING_KEY secret (the Ed25519 private key, PEM) is required."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/linux-update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          openssl pkeyutl -sign -rawin -inkey "$key" -in Tandem-x86_64.AppImage -out Tandem-x86_64.AppImage.sig
+          rm -f "$key"
+          test "$(stat -c %s Tandem-x86_64.AppImage.sig)" = 64 || { echo "::error::The signature isn't 64 bytes: is LINUX_UPDATE_SIGNING_KEY an Ed25519 key?"; exit 1; }
+      - name: Check the signature with the app's own key
+        run: |
+          # The built AppImage checks itself against its built-in key, so a key that doesn't match update-key.pub
+          # fails here instead of in every installed copy. Runners have no FUSE: extract and run instead.
+          result=$(APPIMAGE_EXTRACT_AND_RUN=1 ./Tandem-x86_64.AppImage verify Tandem-x86_64.AppImage Tandem-x86_64.AppImage.sig) || true
+          if [ "$result" != OK ]; then
+            echo "::error::The AppImage's signature doesn't verify against update-key.pub (got '$result'): LINUX_UPDATE_SIGNING_KEY isn't its private half."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            Tandem-x86_64.AppImage
+            Tandem-x86_64.AppImage.sha256
+            Tandem-x86_64.AppImage.sig
+          if-no-files-found: error
+          retention-days: 1
+
+  # One publish once both builds have passed: the apps' updaters treat a release missing any of its assets
+  # (the APK, or the AppImage or its .sig) as a failed check, so the release never appears half made.
+  publish:
+    needs: [apk, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            tandem.apk
-            tandem.apk.sha256
+            assets/tandem.apk
+            assets/tandem.apk.sha256
+            assets/Tandem-x86_64.AppImage
+            assets/Tandem-x86_64.AppImage.sha256
+            assets/Tandem-x86_64.AppImage.sig
+          fail_on_unmatched_files: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true

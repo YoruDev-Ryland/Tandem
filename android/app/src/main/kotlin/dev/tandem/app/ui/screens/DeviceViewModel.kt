@@ -51,7 +51,7 @@ fun receivedText(game: String, from: String?, config: Boolean = false): String =
  */
 fun receivedLine(d: dev.tandem.app.sync.ReceivedDelivery, emulator: String, row: GameRow?): String =
     if (d.gameKey == null) receivedText("$emulator settings", null, config = true)
-    else receivedText(d.displayName ?: row?.displayName ?: bareKey(d.emulatorId, d.gameKey), row?.newestOnDeviceName)
+    else receivedText(d.displayName ?: row?.displayName ?: bareKey(d.emulatorId, d.gameKey!!), row?.newestOnDeviceName)
 
 /**
  * How long after a delivery lands a games refresh still keeps its "Received" line. The refresh the emulator's exit
@@ -119,8 +119,8 @@ fun shelfUi(
         for (w in waiting.filter { it.emulatorId == emu.id }) {
             if (w.gameKey == null) { keyless++; continue }
             val row = byKey[w.gameKey]
-            val game = w.displayName ?: row?.displayName ?: bareKey(emu.id, w.gameKey)
-            waits.putIfAbsent(w.gameKey, WaitLine(emu.name, game, row?.newestOnDeviceName ?: "another device"))
+            val game = w.displayName ?: row?.displayName ?: bareKey(emu.id, w.gameKey!!)
+            waits.putIfAbsent(w.gameKey!!, WaitLine(emu.name, game, row?.newestOnDeviceName ?: "another device"))
         }
         for (g in mine.filter { here(it) == DeviceGameState.Waiting }) {
             waits.putIfAbsent(g.gameKey, WaitLine(emu.name, g.displayName ?: bareKey(emu.id, g.gameKey), g.newestOnDeviceName ?: "another device"))

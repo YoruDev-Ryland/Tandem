@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import Vault from "../../src/pages/Vault.svelte";
 import { router } from "../../src/lib/router.svelte";
 import { dispatch } from "../../src/lib/input/actions";
-import { devices } from "../fixtures/devices";
+import { deck, devices } from "../fixtures/devices";
 import { bios, vaultItems } from "../fixtures/vault";
 import type { VaultItemDto } from "../../src/lib/api/types";
 
@@ -14,13 +14,13 @@ class FakeEventSource {
 }
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 
-function serve(list: VaultItemDto[]) {
+function serve(list: VaultItemDto[], deviceList = devices) {
   const calls: { method: string; url: string; body?: unknown }[] = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (method === "GET" && url.endsWith("/v1/vault")) return json(list);
-    if (method === "GET" && url.endsWith("/v1/devices")) return json(devices);
+    if (method === "GET" && url.endsWith("/v1/devices")) return json(deviceList);
     if (url.endsWith("/v1/blobs/missing")) return json({ missing: [] });
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     calls.push({ method, url, body });
@@ -54,6 +54,16 @@ describe("Vault", () => {
     expect(row.getByText("BIOS · RetroArch")).toBeTruthy();
     const names = screen.getAllByRole("button").map((b) => b.textContent ?? "");
     expect(names.findIndex((t) => t.includes("PlayStation BIOS"))).toBeLessThan(names.findIndex((t) => t.includes("Switch keys")));
+  });
+
+  it("does not offer a Linux PC as a send target", async () => {
+    serve([bios], [...devices, deck]);
+    render(Vault);
+    await screen.findByText("PlayStation BIOS");
+    dispatch("a");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: /Thor/ })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /Deck/ })).toBeNull();
   });
 
   it("sends the focused item to the chosen device and disables devices that have it", async () => {

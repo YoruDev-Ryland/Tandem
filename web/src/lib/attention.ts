@@ -82,8 +82,10 @@ export function attentionItems(home: HomeResponse | undefined, games: GameRow[],
     out.push({ tab: "/configs", key: "config", tone: "fault", text: `${plural(unseen, "config has", "configs have")} two versions.`, href: "/configs", action: "Choose" });
   if (a && a.firstSyncReviews > 0)
     out.push({ tab: "/games", key: "first-sync", tone: "fault", text: `${plural(a.firstSyncReviews, "save needs", "saves need")} a first-sync review.`, href: "/conflicts", action: "Review" });
-  for (const id of a?.shizukuOffDevices ?? [])
+  for (const id of a?.shizukuOffDevices ?? []) {
+    if (devices.find((d) => d.id === id)?.platform === "linux") continue;
     out.push({ tab: "/devices", key: `shizuku/${id}`, tone: "fault", text: `Shizuku is off on ${deviceName(id)}. Nothing syncs there until it is back on.`, href: `/devices/${encodeURIComponent(id)}`, action: "Open" });
+  }
   if (a && a.failedDeliveries24h > 0)
     out.push({ tab: "/activity", key: "failed", tone: "fault", text: `${plural(a.failedDeliveries24h, "delivery", "deliveries")} failed in the last day.`, href: "/activity", action: "See activity" });
 

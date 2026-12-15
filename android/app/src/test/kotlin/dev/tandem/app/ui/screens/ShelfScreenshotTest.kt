@@ -42,20 +42,20 @@ class ShelfScreenshotTest {
 
     @Test fun waitingLight() = shoot(ThemeMode.Light, "robo-library-waiting-light.png", shelfSample(), rights = 4)
     @Test fun waitingDark() = shoot(ThemeMode.Dark, "robo-library-waiting-dark.png", shelfSample(), rights = 4)
-    @Test fun conflictLight() = shoot(ThemeMode.Light, "robo-library-conflict-light.png", shelfSample(), downs = 1)
-    @Test fun conflictDark() = shoot(ThemeMode.Dark, "robo-library-conflict-dark.png", shelfSample(), downs = 1)
+    @Test fun conflictLight() = shoot(ThemeMode.Light, "robo-library-conflict-light.png", shelfSample(), nexts = 1)
+    @Test fun conflictDark() = shoot(ThemeMode.Dark, "robo-library-conflict-dark.png", shelfSample(), nexts = 1)
     /** A shelf longer than the screen, the cursor well into it: the card stays whole with a spine either side. */
-    @Test fun scrolledLight() = shoot(ThemeMode.Light, "robo-library-scrolled-light.png", long(), downs = 1, rights = 14)
-    @Test fun scrolledDark() = shoot(ThemeMode.Dark, "robo-library-scrolled-dark.png", long(), downs = 1, rights = 14)
-    @Test fun emptyLight() = shoot(ThemeMode.Light, "robo-library-empty-light.png", shelfSample(), downs = 2)
-    @Test fun emptyDark() = shoot(ThemeMode.Dark, "robo-library-empty-dark.png", shelfSample(), downs = 2)
-    @Test fun fourDevicesLight() = shoot(ThemeMode.Light, "robo-library-four-light.png", four(), downs = 3, rights = 1)
-    @Test fun fourDevicesDark() = shoot(ThemeMode.Dark, "robo-library-four-dark.png", four(), downs = 3, rights = 1)
+    @Test fun scrolledLight() = shoot(ThemeMode.Light, "robo-library-scrolled-light.png", long(), nexts = 1, rights = 14)
+    @Test fun scrolledDark() = shoot(ThemeMode.Dark, "robo-library-scrolled-dark.png", long(), nexts = 1, rights = 14)
+    @Test fun emptyLight() = shoot(ThemeMode.Light, "robo-library-empty-light.png", shelfSample(), nexts = 2)
+    @Test fun emptyDark() = shoot(ThemeMode.Dark, "robo-library-empty-dark.png", shelfSample(), nexts = 2)
+    @Test fun fourDevicesLight() = shoot(ThemeMode.Light, "robo-library-four-light.png", four(), nexts = 3, rights = 1)
+    @Test fun fourDevicesDark() = shoot(ThemeMode.Dark, "robo-library-four-dark.png", four(), nexts = 3, rights = 1)
 
     /** Dolphin's shelf with real spines (where TANDEM_SPINE_ART has them) and RetroArch's with built ones. */
     @Test fun spinesLight() = shoot(ThemeMode.Light, "robo-library-spines-light.png", spines())
     @Test fun spinesDark() = shoot(ThemeMode.Dark, "robo-library-spines-dark.png", spines())
-    @Test fun builtLight() = shoot(ThemeMode.Light, "robo-library-built-light.png", spines(), downs = 1)
+    @Test fun builtLight() = shoot(ThemeMode.Light, "robo-library-built-light.png", spines(), nexts = 1)
 
     private fun spines() = shelfSample(games = dolphinGames.map { it.copy(spine = true) } + retroarchGames)
 
@@ -67,7 +67,7 @@ class ShelfScreenshotTest {
         "F-Zero - Maximum Velocity",
     ).map { shelfGame("retroarch", "gba/$it", it, dev.tandem.app.model.DeviceGameState.Newest, dev.tandem.app.model.DeviceGameState.Behind) })
 
-    private fun shoot(mode: ThemeMode, name: String, ui: ShelfUi, downs: Int = 0, rights: Int = 0) {
+    private fun shoot(mode: ThemeMode, name: String, ui: ShelfUi, nexts: Int = 0, rights: Int = 0) {
         val status = TopStatus("Odin3", ServerConn.Connected, ShizukuState.Ready, signedIn = true)
         val art: ImageBitmap? = System.getenv("TANDEM_SHELF_ART")?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() }
         compose.setContent {
@@ -79,7 +79,7 @@ class ShelfScreenshotTest {
                 }
             }
         }
-        repeat(downs) { compose.key(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(nexts) { compose.key(KeyEvent.KEYCODE_BUTTON_R2) }
         repeat(rights) { compose.key(KeyEvent.KEYCODE_DPAD_RIGHT) }
         compose.mainClock.advanceTimeBy(500)
         compose.waitForIdle()

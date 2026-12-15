@@ -48,13 +48,13 @@ public static class TestApi
 
     /// <summary>Pairs a second device onto the same user via a pairing code created by <paramref name="device"/>.</summary>
     public static async Task<(HttpClient Device, DeviceKeyResponse Key)> PairSecondDevice(
-        this ServerFactory factory, HttpClient device, string name = "Second device")
+        this ServerFactory factory, HttpClient device, string name = "Second device", string platform = "android")
     {
         var codeResponse = await device.PostAsync("/v1/pairing/codes", null);
         codeResponse.EnsureSuccessStatusCode();
         var code = await codeResponse.ReadAsync<PairingCodeResponse>();
         var redeem = await factory.Client().PostAsJsonAsync("/v1/pairing/redeem",
-            new RedeemPairingRequest(code.Code, name, "android"));
+            new RedeemPairingRequest(code.Code, name, platform));
         redeem.EnsureSuccessStatusCode();
         var key = await redeem.ReadAsync<DeviceKeyResponse>();
         var client = factory.Client();

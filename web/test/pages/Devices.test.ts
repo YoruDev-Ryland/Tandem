@@ -4,7 +4,7 @@ import Devices from "../../src/pages/Devices.svelte";
 import Device from "../../src/pages/Device.svelte";
 import { router } from "../../src/lib/router.svelte";
 import { dispatch } from "../../src/lib/input/actions";
-import { ayn, devices, noShizuku, odin, odinDetail, NOW, ODIN_ID, thor } from "../fixtures/devices";
+import { ayn, deck, devices, noShizuku, odin, odinDetail, NOW, ODIN_ID, thor } from "../fixtures/devices";
 import type { DeviceSummary } from "../../src/lib/api/types";
 
 let emit: (topic: string) => void = () => {};
@@ -55,6 +55,16 @@ describe("Devices", () => {
     expect(row("Retroid").getByText("Shizuku off").classList.contains("fault")).toBe(true);
     expect(row("Ayn").getByText("offline").classList.contains("ink3")).toBe(true);
     expect(row("Odin 3").getByText("online")).toBeTruthy();
+  });
+
+  it("platform label reads Linux PC", async () => {
+    serve(() => [odin, deck]);
+    render(Devices);
+    await screen.findByText("Deck");
+    const row = (n: string) => within(screen.getByText(n).closest("button") as HTMLElement);
+    expect(row("Deck").getByText("Linux PC")).toBeTruthy();
+    expect(row("Deck").queryByText("Shizuku off")).toBeNull();
+    expect(row("Odin 3").getByText("Android")).toBeTruthy();
   });
 
   it("opens the detail on A and goes to pairing on X", async () => {

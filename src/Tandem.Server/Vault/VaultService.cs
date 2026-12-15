@@ -1,6 +1,7 @@
 using Tandem.Protocol;
 using Tandem.Server.Blobs;
 using Tandem.Server.Data;
+using Tandem.Server.Devices;
 using Tandem.Server.Events;
 using Tandem.Server.Http;
 using Tandem.Server.Saves;
@@ -135,6 +136,7 @@ public sealed class VaultService(TandemDbContext db, BlobService blobs, UserLock
         if (request is null) throw new ApiException(400, "bad_request", "A device is required.");
         if (!await db.Devices.AnyAsync(d => d.Id == request.DeviceId && d.UserId == userId && d.RevokedUtc == null, ct))
             throw new ApiException(404, "device_not_found", "Device not found.");
+        await DeviceRules.RequireSupportsConfigsAsync(db, request.DeviceId, ct);
 
         DeliveryRow delivery;
         using (await locks.Acquire(userId, ct))

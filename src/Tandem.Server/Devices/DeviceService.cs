@@ -18,6 +18,9 @@ public sealed partial class DeviceService(TandemDbContext db, TimeProvider time,
     /// <summary>The platform of devices an early build created when a browser signed in with a pairing code. They are
     /// kept (never revoked automatically) but are not devices that sync, so device lists and game states leave them out.</summary>
     public const string LegacyWebPlatform = "web";
+
+    /// <summary>The platform a Linux PC client registers with. It syncs saves only: no configs, no vault, no Shizuku.</summary>
+    public const string LinuxPlatform = "linux";
     /// <summary>A device without a status report for this long is offline: its running emulators read as empty. Other
     /// requests (which refresh LastSeenUtc) do not count.</summary>
     public static readonly TimeSpan OnlineWindow = TimeSpan.FromMinutes(2);

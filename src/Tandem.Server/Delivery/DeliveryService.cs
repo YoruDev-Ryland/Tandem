@@ -114,6 +114,9 @@ public sealed class DeliveryService(TandemDbContext db, UserLocks locks, IDomain
             .ToDictionaryAsync(i => i.Id, ct);
         var versions = await db.SaveVersions.AsNoTracking().Where(v => versionIds.Contains(v.Id))
             .ToDictionaryAsync(v => v.Id, ct);
+        var uploaderIds = versions.Values.Where(v => v.DeviceId != null).Select(v => v.DeviceId!.Value).Distinct().ToList();
+        var uploaderNames = await db.Devices.AsNoTracking().Where(d => uploaderIds.Contains(d.Id))
+            .ToDictionaryAsync(d => d.Id, d => d.Name, ct);
         var known = await db.DeviceItemStates.AsNoTracking()
             .Where(s => s.DeviceId == deviceId && saveTargets.Contains(s.ItemId))
             .ToDictionaryAsync(s => s.ItemId, s => s.KnownVersionId, ct);
@@ -150,7 +153,8 @@ public sealed class DeliveryService(TandemDbContext db, UserLocks locks, IDomain
                 result.Add(new DeliveryDto(d.Id, d.Kind, d.TargetId, d.VersionId,
                     known.TryGetValue(item.Id, out var k) ? k : null,
                     item.EmulatorId, item.GameKey, item.Kind, item.Slot, version.Core,
-                    Manifests.FromJson(version.ManifestJson), null));
+                    Manifests.FromJson(version.ManifestJson), null,
+                    version.DeviceId is Guid from && uploaderNames.TryGetValue(from, out var fromName) ? fromName : null));
             }
             else if (d.Kind == DeliveryKind.Config
                      && bundles.TryGetValue(d.TargetId, out var bundle)

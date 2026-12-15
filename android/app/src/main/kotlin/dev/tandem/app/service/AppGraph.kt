@@ -29,9 +29,6 @@ data class ServiceSnapshot(
     val failedScans: Long = 0,
 )
 
-/** Whether a full scan counts as done for whoever waits on it: it returned, and no upload is left queued. */
-fun scanSucceeded(error: Throwable?, queued: Int): Boolean = error == null && queued == 0
-
 /** Records a finished full scan in [AppGraph.fullScans] or [AppGraph.failedScans]. */
 internal fun countScan(succeeded: Boolean) {
     (if (succeeded) AppGraph.fullScans else AppGraph.failedScans).incrementAndGet()

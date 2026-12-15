@@ -13,4 +13,6 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "tandem"
+include(":core")
 include(":app")
+include(":desktop")

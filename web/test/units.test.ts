@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { decodeConfig, NotText } from "../src/lib/configText";
 import { attentionItems, quietFor, tabMarks } from "../src/lib/attention";
 import { deviceSaveCounts, matrixColumns, presence } from "../src/lib/deviceStates";
+import { deviceStatus } from "../src/lib/deviceStatus";
+import { deck } from "./fixtures/devices";
 import { dev, game, home, noHead, ODIN, THOR, waiting } from "./fixtures/home";
 
 const buf = (bytes: number[]) => new Uint8Array(bytes).buffer;
@@ -82,5 +84,15 @@ describe("attention", () => {
   it("names failed deliveries and links to Activity", () => {
     const items = attentionItems(home(0, { openConflicts: 0, failedDeliveries24h: 3 }), [], [], now);
     expect(items[0]).toMatchObject({ text: "3 deliveries failed in the last day.", href: "/activity", tone: "fault" });
+  });
+});
+
+describe("linux devices", () => {
+  const now = Date.parse("2026-11-20T12:00:00Z");
+  it("linux device never shows Shizuku off", () => {
+    expect(deviceStatus(deck, now).text).toBe("online");
+    const h = home(1, { openConflicts: 0, shizukuOffDevices: [deck.id] });
+    h.devices = [deck];
+    expect(attentionItems(h, [], [], now).filter((i) => i.key.startsWith("shizuku"))).toEqual([]);
   });
 });
