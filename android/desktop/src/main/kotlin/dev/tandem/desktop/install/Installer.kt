@@ -362,7 +362,7 @@ fun appIconSvg(): ByteArray = Installer::class.java.getResourceAsStream("/tandem
 
 /** Runs [cmd], output discarded; its exit code, or 127 when it can't be started or doesn't finish in 60 s. */
 fun runCommand(cmd: List<String>): Int = try {
-    val p = ProcessBuilder(cmd).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+    val p = childProcess(cmd).redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD).start()
     if (p.waitFor(60, TimeUnit.SECONDS)) p.exitValue() else { p.destroy(); 127 }
 } catch (e: IOException) {
@@ -371,13 +371,13 @@ fun runCommand(cmd: List<String>): Int = try {
 
 /** Starts [cmd] and leaves it running on its own (it outlives this process and the terminal it was started from). */
 fun spawnDetached(cmd: List<String>, env: Map<String, String> = emptyMap()) {
-    ProcessBuilder(detachedCommand(cmd, hasSetsid)).also { it.environment().putAll(env) }.redirectOutput(ProcessBuilder.Redirect.DISCARD)
+    childProcess(detachedCommand(cmd, hasSetsid)).also { it.environment().putAll(env) }.redirectOutput(ProcessBuilder.Redirect.DISCARD)
         .redirectError(ProcessBuilder.Redirect.DISCARD).redirectInput(ProcessBuilder.Redirect.from(File("/dev/null"))).start()
 }
 
 /** `<file> --version`'s answer ("0.1.4"), or null. */
 fun appImageVersion(file: File): String? = try {
-    val p = ProcessBuilder(file.path, "--version").redirectError(ProcessBuilder.Redirect.DISCARD).start()
+    val p = childProcess(listOf(file.path, "--version")).redirectError(ProcessBuilder.Redirect.DISCARD).start()
     val out = java.util.concurrent.CompletableFuture.supplyAsync { p.inputStream.bufferedReader().readText() }
     if (!p.waitFor(30, TimeUnit.SECONDS)) { p.destroyForcibly(); null }
     else if (p.exitValue() != 0) null

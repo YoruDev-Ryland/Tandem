@@ -1,5 +1,6 @@
 package dev.tandem.desktop.ui
 
+import dev.tandem.desktop.install.childProcess
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -69,7 +70,7 @@ class XdgOpen(private val log: (String) -> Unit = {}) : UrlOpener {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         scope.launch {
             try {
-                ProcessBuilder("xdg-open", url).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                childProcess(listOf("xdg-open", url)).redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD).start()
             } catch (e: Exception) {
                 log("couldn't open the browser (${e.message})")
@@ -81,7 +82,7 @@ class XdgOpen(private val log: (String) -> Unit = {}) : UrlOpener {
 /** `systemctl --user start tandem`. */
 class SystemdService : ServiceControl {
     override fun start(): String? = try {
-        val p = ProcessBuilder("systemctl", "--user", "start", "tandem").redirectErrorStream(true).start()
+        val p = childProcess(listOf("systemctl", "--user", "start", "tandem")).redirectErrorStream(true).start()
         if (!p.waitFor(20, TimeUnit.SECONDS)) { p.destroy(); "systemctl didn't answer" }
         else if (p.exitValue() == 0) null
         else p.inputStream.bufferedReader().readText().lineSequence().firstOrNull { it.isNotBlank() }?.trim()
@@ -99,7 +100,7 @@ class DialogFolderPicker : FolderPicker {
             listOf("kdialog", "--title", "Eden's folder", "--getexistingdirectory", start),
             listOf("zenity", "--file-selection", "--directory", "--title=Eden's folder", "--filename=$start/"),
         )) {
-            val p = try { ProcessBuilder(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start() } catch (e: Exception) { continue }
+            val p = try { childProcess(cmd).redirectError(ProcessBuilder.Redirect.DISCARD).start() } catch (e: Exception) { continue }
             val out = p.inputStream.bufferedReader().readText().trim()
             return if (p.waitFor() == 0 && out.isNotEmpty()) out else null
         }
@@ -270,7 +271,7 @@ fun rememberSystemDark(theme: SystemTheme): State<Boolean> {
     return dark
 }
 
-/** "Removed. Your saves and settings are in ~/.local/state/tandem and ~/.local/share/tandem/backups." */
+/** "Removed. Your saves stay where Eden keeps them. Tandem's settings and backups are kept in …". */
 internal fun removedText(kept: List<String>, home: String): String {
     val where = kept.map { tilde(it, home) }
     val list = when (where.size) {
@@ -278,7 +279,8 @@ internal fun removedText(kept: List<String>, home: String): String {
         1 -> where[0]
         else -> where.dropLast(1).joinToString(", ") + " and " + where.last()
     }
-    return if (where.isEmpty()) "Removed. Your saves and settings stay in place." else "Removed. Your saves and settings are in $list."
+    val saves = "Removed. Your saves stay where Eden keeps them."
+    return if (where.isEmpty()) saves else "$saves Tandem's settings and backups are kept in $list."
 }
 
 /** After an uninstall: where the saves stay, and Close. */

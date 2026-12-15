@@ -35,7 +35,7 @@ class RepliesTest {
         rule.onNodeWithText("Uninstall Tandem").performClick()
         rule.onNodeWithText("Uninstall now").performClick()
         rule.waitUntil(5_000) { cmds.sent.isNotEmpty() }
-        rule.onNodeWithText("Removed. Your saves and settings are in ~/.local/state/tandem and ~/.local/share/tandem/backups.")
+        rule.onNodeWithText("Removed. Your saves stay where Eden keeps them. Tandem's settings and backups are kept in ~/.local/state/tandem and ~/.local/share/tandem/backups.")
             .assertExists()
         rule.onNodeWithText("This PC stays paired. Remove it in the web UI under Devices.").assertExists()
         rule.onNodeWithText("Close").performClick()
